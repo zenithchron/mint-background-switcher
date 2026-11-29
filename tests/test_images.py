@@ -1,4 +1,5 @@
 from datetime import date
+import colorsys
 import os
 from pathlib import Path
 import random
@@ -9,7 +10,12 @@ from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
 import pytest
 
 from mint_background_switcher import images as images_module
-from mint_background_switcher.config import POSTCARD_BACKGROUND_CHOICES, RANDOM_EFFECT_CHOICES
+from mint_background_switcher.config import (
+    COLLAGE_COUNT_MAX,
+    COLLAGE_COUNT_MIN,
+    POSTCARD_BACKGROUND_CHOICES,
+    RANDOM_EFFECT_CHOICES,
+)
 from mint_background_switcher.images import (
     BRIGHTNESS_FACTOR,
     CALENDAR_HIGHLIGHT_COLOR,
@@ -1087,15 +1093,30 @@ def _assert_cells_tile_panel(width: int, height: int, cells: tuple) -> None:
 
 
 def test_collage_cell_layouts_tile_the_panel_for_each_supported_count():
-    for count in (2, 3, 4, 5, 6):
+    for count in range(COLLAGE_COUNT_MIN, COLLAGE_COUNT_MAX + 1):
         cells = _collage_cells(1000, 600, count)
         assert len(cells) == count
         _assert_cells_tile_panel(1000, 600, cells)
         # Odd geometries must not create degenerate cells either.
-        for width, height in ((250, 160), (300, 201), (1280, 720), (100, 50)):
+        for width, height in ((250, 160), (300, 201), (1280, 720), (100, 50), (1600, 400), (400, 1600)):
             sized_cells = _collage_cells(width, height, count)
             assert len(sized_cells) == count
             _assert_cells_tile_panel(width, height, sized_cells)
+            # The layout must be a pure function of the panel size and count.
+            assert sized_cells == _collage_cells(width, height, count)
+
+
+def test_collage_grid_seven_uses_full_rows_with_a_remainder_last_row():
+    # 16:9 panel with 7 pictures: one full row of 4 cells plus a last row
+    # of 3 cells that still spans the whole panel width.
+    cells = _collage_cells(1920, 1080, 7)
+    assert len(cells) == 7
+    first_row = [cell for cell in cells if cell[1] == 0]
+    last_row = [cell for cell in cells if cell[1] != 0]
+    assert len(first_row) == 4
+    assert len(last_row) == 3
+    assert min(cell[0] for cell in last_row) == 0
+    assert max(cell[2] for cell in last_row) == 1920
 
 
 def test_collage_count_five_preserves_the_classic_asymmetric_mosaic():
@@ -1111,17 +1132,15 @@ def test_collage_count_five_preserves_the_classic_asymmetric_mosaic():
     )
 
 
-def test_compose_collage_counts_two_to_six_render_every_picture(tmp_path: Path):
+def test_compose_collage_counts_render_every_picture(tmp_path: Path):
     monitors = [Monitor("A", 250, 160, 0, 0)]
-    for count in (2, 3, 4, 6):
+    for count in range(COLLAGE_COUNT_MIN, COLLAGE_COUNT_MAX + 1):
+        # Golden-angle hue steps keep every one of up to 40 source colors
+        # distinct from each other and from the black letterbox bars.
         colors = [
-            (230, 40, 50),
-            (40, 200, 80),
-            (50, 90, 230),
-            (230, 190, 40),
-            (180, 50, 210),
-            (200, 160, 30),
-        ][:count]
+            tuple(int(channel * 255) for channel in colorsys.hsv_to_rgb(((index * 137.508) % 360.0) / 360.0, 0.8, 0.95))
+            for index in range(count)
+        ]
         paths = []
         for index, color in enumerate(colors):
             path = tmp_path / f"collage-count-{count}-{index}.png"

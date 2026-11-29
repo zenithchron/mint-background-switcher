@@ -245,10 +245,12 @@ def test_collage_count_roundtrip_with_backward_compatible_default_and_bounds():
     assert configured.to_dict()["profiles"]["P"]["collage_count"] == 4
 
     high = Config.from_dict({"active_profile": "P", "profiles": {"P": {"collage_count": 999}}})
+    boundary = Config.from_dict({"active_profile": "P", "profiles": {"P": {"collage_count": 40}}})
     low = Config.from_dict({"active_profile": "P", "profiles": {"P": {"collage_count": 0}}})
     malformed = Config.from_dict({"active_profile": "P", "profiles": {"P": {"collage_count": "junk"}}})
     missing = Config.from_dict({"active_profile": "P", "profiles": {"P": {}}})
-    assert high.get_profile().collage_count == 6
+    assert high.get_profile().collage_count == 40
+    assert boundary.get_profile().collage_count == 40
     assert low.get_profile().collage_count == 2
     assert malformed.get_profile().collage_count == 5
     assert missing.get_profile().collage_count == 5

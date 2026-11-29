@@ -2026,7 +2026,7 @@ def test_settings_collage_options_are_visible_and_persist(monkeypatch, tmp_path)
         assert app.layout_panels["collage"].winfo_ismapped()
         assert app.collage_options.winfo_ismapped()
         assert int(float(app.collage_count_spinbox.cget("from"))) == 2
-        assert int(float(app.collage_count_spinbox.cget("to"))) == 6
+        assert int(float(app.collage_count_spinbox.cget("to"))) == 40
         assert app.collage_count_label.cget("text") == "Pictures per collage:"
         assert app.collage_count_var.get() == 5
         assert app.unsaved_var.get() == "Unsaved"
@@ -2048,9 +2048,9 @@ def test_settings_collage_options_are_visible_and_persist(monkeypatch, tmp_path)
         assert app.collage_count_var.get() == 3
 
         # Out-of-range spinbox values are clamped instead of failing the save.
-        app.collage_count_var.set(9)
+        app.collage_count_var.set(41)
         assert app._save_current() is True
-        assert settings_ui.load_config().get_profile("Default").collage_count == 6
+        assert settings_ui.load_config().get_profile("Default").collage_count == 40
 
         # Invalid spinbox text fails the save with a friendly message instead
         # of a TclError, and still counts as an unsaved edit.
@@ -2066,7 +2066,7 @@ def test_settings_collage_options_are_visible_and_persist(monkeypatch, tmp_path)
         )
         assert app._save_current(show_success=False) is False
         assert errors == [
-            ("Save failed", "Pictures per collage must be a whole number between 2 and 6.")
+            ("Save failed", "Pictures per collage must be a whole number between 2 and 40.")
         ]
     finally:
         app.destroy()

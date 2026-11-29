@@ -4,6 +4,17 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.42] - 2026-11-29
+
+### Added
+
+- **Collages with up to 40 pictures** (JBS 6.2 "photo collages with up to 40 photos" parity; roadmap section 6 "Configurable collage image count" extension):
+  - The **Pictures per collage** spinbox on **Settings → Layout & Appearance → Collage** now accepts 2–40 (it was 2–6), saved with the profile as before. The default 5 keeps the classic asymmetric mosaic exactly, and 2 (side-by-side), 3 (top banner plus two bottom cells), 4 (2×2), and 6 (2×3) keep their hand-tuned layouts byte-for-byte.
+  - Every count from 7 up uses a new deterministic full-row grid: the panel is split into equal-height rows of equal-width cells, the last row holds the remainder cells, and the last cell of each row plus the last row absorb the pixel remainders — so the collage still tiles the whole panel exactly, every picture stays visible and uncropped, and the layout for a given screen size and count never changes between rotations. The grid favors near-square cells on wide panels (for example a 7-picture collage on a 16:9 screen is one row of 4 plus a row of 3).
+  - Legacy profiles are unchanged (default 5); saved values outside 2–40 are clamped on load, an out-of-range spinbox value is clamped on save, and non-numeric input fails the save with the one-line message naming the new 2–40 range.
+  - Monitors with fewer pictures than the count leave the remaining cells as the panel background, exactly as before.
+- Bumped the package version to `0.2.42`.
+
 ## [0.2.41] - 2026-11-28
 
 ### Added

@@ -5,6 +5,7 @@ from __future__ import annotations
 import calendar
 from datetime import date
 import fnmatch
+import math
 import os
 from pathlib import Path
 import random
@@ -813,13 +814,42 @@ def _collage_tile(
     return fit_image(source, size, fit_mode=fit_mode, bar_color=bar_color)
 
 
+def _collage_grid_cells(width: int, height: int, count: int) -> tuple[tuple[int, int, int, int], ...]:
+    """Deterministic grid cells for large collages (``count >= 7``).
+
+    The panel is split into equal-height rows; every row except the last
+    holds the same number of equal-width cells, and the last row holds the
+    remainder. The last cell of each row and the last row absorb the
+    integer-division remainders, so the cells tile the whole panel exactly
+    and the layout depends only on the panel size and the count.
+    """
+    aspect = width / height
+    columns = max(1, math.ceil(math.sqrt(count * aspect)))
+    rows = math.ceil(count / columns)
+    base_row = height // rows
+    cells: list[tuple[int, int, int, int]] = []
+    for row in range(rows):
+        top = row * base_row
+        bottom = (row + 1) * base_row if row + 1 < rows else height
+        per_row = columns if row + 1 < rows else count - row * columns
+        base_col = width // per_row
+        for col in range(per_row):
+            left = col * base_col
+            right = (col + 1) * base_col if col + 1 < per_row else width
+            cells.append((left, top, right, bottom))
+    return tuple(cells)
+
+
 def _collage_cells(width: int, height: int, count: int) -> tuple[tuple[int, int, int, int], ...]:
     """Deterministic cell rectangles for a collage of ``count`` pictures.
 
     Every layout tiles the whole panel with exactly ``count`` non-overlapping
     cells so each picture stays visible. ``count == 5`` keeps the classic
-    asymmetric mosaic; the other supported counts use simple grids.
+    asymmetric mosaic, 2/3/4/6 use hand-tuned layouts, and every larger count
+    falls back to the deterministic full-row grid.
     """
+    if count >= 7:
+        return _collage_grid_cells(width, height, count)
     if count == 2:
         mid_x = width // 2
         return (
@@ -879,7 +909,7 @@ def compose_collage(
 ) -> Path:
     """Compose uncropped local photos as a per-monitor collage mosaic.
 
-    ``count`` is the number of pictures per screen (2-6; the default 5 keeps
+    ``count`` is the number of pictures per screen (2-40; the default 5 keeps
     the classic asymmetric mosaic). Monitors with fewer pictures leave the
     remaining cells as the panel background.
     """

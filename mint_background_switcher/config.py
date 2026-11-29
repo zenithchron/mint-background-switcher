@@ -127,7 +127,7 @@ MAX_EXCLUDED_SOURCE_PATH_LENGTH = 4096
 # are clamped so a malformed config can never request an unsupported mosaic.
 DEFAULT_COLLAGE_COUNT = 5
 COLLAGE_COUNT_MIN = 2
-COLLAGE_COUNT_MAX = 6
+COLLAGE_COUNT_MAX = 40
 # Startup delay bounds (minutes): 0 keeps the historic immediate-first-switch
 # behavior. The cap keeps a malformed saved value from postponing rotation by
 # more than half a day.
@@ -203,7 +203,7 @@ def _coerce_photo_count(value: Any, default: int = 4) -> int:
 
 
 def _coerce_collage_count(value: Any, default: int = DEFAULT_COLLAGE_COUNT) -> int:
-    """Clamp a saved collage image count into the supported 2-6 range."""
+    """Clamp a saved collage image count into the supported 2-40 range."""
     try:
         count = int(value)
     except (TypeError, ValueError, OverflowError):
@@ -508,7 +508,7 @@ class Profile:
     previous_hotkey: str = DEFAULT_PREVIOUS_HOTKEY
     redraw_hotkey: str = DEFAULT_REDRAW_HOTKEY
     post_switch_command: str = ""
-    # Collage pictures per screen (2-6; 5 keeps the classic asymmetric
+    # Collage pictures per screen (2-40; 5 keeps the classic asymmetric
     # mosaic). Appended last so the legacy positional-argument order stays
     # stable (see tests/test_config.py::test_postcard_background_preserves_legacy_profile_positional_arguments).
     collage_count: int = DEFAULT_COLLAGE_COUNT
