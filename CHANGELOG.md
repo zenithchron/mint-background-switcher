@@ -4,6 +4,12 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.45] - 2026-11-30
+
+### Fixed
+
+- **Settings: source table rows squished vertically.** The rows of the **Shared picture sources**, **Web picture sources** and **Monitor assignments** tables used Tk's fixed 20 px row height regardless of display scaling. On a 150% (or other HiDPI) session the default font needs about 22 px, so the row text sat on the row borders and the whole list read as a dense, cramped block. Rows now fit the session's actual font linespace plus a little padding (about 28 px at 150% scale), giving every folder line breathing room; at standard DPI the rows stay at the classic 20 px, so nothing changes for standard-resolution displays.
+
 ## [0.2.44] - 2026-11-30
 
 ### Fixed

@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import threading
 import tkinter as tk
+import tkinter.font
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Any, Callable
 
@@ -584,6 +585,23 @@ def _bind_location_column_fit(tree: "ttk.Treeview", fixed_total: int) -> None:
     tree.bind("<Configure>", _fit)
 
 
+def _apply_tree_row_height() -> None:
+    """Give tree rows enough height for the default font to sit off the borders.
+
+    The ttk treeview row height is a style option (``rowheight``) with a
+    fixed 20 px default (Tk source: generic/ttk/ttkTreeview.c) that ignores
+    font metrics and DPI scaling. On scaled sessions (for example a 150%
+    Cinnamon display) the default font's linespace exceeds 20 px, so row
+    text nearly touches the row borders and the table reads as a cramped
+    block. Fit the rows to the live default font's linespace plus a little
+    padding; at standard DPI this stays at or barely above the 20 px
+    default.
+    """
+    font = tkinter.font.nametofont("TkDefaultFont")
+    row_height = max(20, int(font.metrics()["linespace"]) + 6)
+    ttk.Style().configure("Treeview", rowheight=row_height)
+
+
 class SettingsApp(tk.Tk):
     # Fields that feed _profile_from_fields; changes to any of them make the
     # loaded profile dirty (safe edit lifecycle, roadmap increment 5).
@@ -642,6 +660,7 @@ class SettingsApp(tk.Tk):
 
     def __init__(self) -> None:
         super().__init__()
+        _apply_tree_row_height()
         self.title(f"{APP_NAME} Settings — {__version__}")
         self.config_data: Config = load_config()
         self.profile_var = tk.StringVar(value=self.config_data.active_profile)
