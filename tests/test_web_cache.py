@@ -285,6 +285,11 @@ def test_browser_header_shows_total_cache_usage(tmp_path):
     finally:
         window.destroy()
         root.destroy()
+        # Free the destroyed root's Tcl interpreter on the main thread so a
+        # still-running daemon thread cannot run the GC that frees it
+        # (Tcl aborts on cross-thread finalization).
+        del window, root
+        gc.collect()
 
 
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
@@ -320,6 +325,11 @@ def test_browser_clear_cache_confirms_and_deletes(monkeypatch, tmp_path):
     finally:
         window.destroy()
         root.destroy()
+        # Free the destroyed root's Tcl interpreter on the main thread so a
+        # still-running daemon thread cannot run the GC that frees it
+        # (Tcl aborts on cross-thread finalization).
+        del window, root
+        gc.collect()
 
 
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
@@ -342,6 +352,11 @@ def test_browser_clear_cache_cancel_keeps_everything(monkeypatch, tmp_path):
     finally:
         window.destroy()
         root.destroy()
+        # Free the destroyed root's Tcl interpreter on the main thread so a
+        # still-running daemon thread cannot run the GC that frees it
+        # (Tcl aborts on cross-thread finalization).
+        del window, root
+        gc.collect()
 
 
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
@@ -363,6 +378,11 @@ def test_browser_clear_cache_empty_skips_confirmation(monkeypatch, tmp_path):
     finally:
         window.destroy()
         root.destroy()
+        # Free the destroyed root's Tcl interpreter on the main thread so a
+        # still-running daemon thread cannot run the GC that frees it
+        # (Tcl aborts on cross-thread finalization).
+        del window, root
+        gc.collect()
 
 
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
@@ -414,3 +434,8 @@ def test_browser_clear_button_fits_at_minimum_size(tmp_path):
     finally:
         window.destroy()
         root.destroy()
+        # Free the destroyed root's Tcl interpreter on the main thread so a
+        # still-running daemon thread cannot run the GC that frees it
+        # (Tcl aborts on cross-thread finalization).
+        del window, root
+        gc.collect()
