@@ -3031,6 +3031,117 @@ def test_excluded_source_paths_never_rotate_in_dry_run_or_live(monkeypatch, tmp_
     assert seen == expected
 
 
+def test_set_source_disabled_round_trip_and_errors(monkeypatch, tmp_path: Path):
+    from mint_background_switcher.config import MAX_DISABLED_SOURCES
+    from mint_background_switcher.service import (
+        list_shared_sources,
+        set_source_disabled,
+    )
+
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    save_config(Config(active_profile="P", profiles={"P": Profile(name="P")}))
+
+    folder = str(tmp_path / "wallpapers")
+    single = str(tmp_path / "skip.png")
+
+    # A source must be listed in the profile before it can be disabled.
+    with pytest.raises(ValueError, match="not a source in the profile"):
+        set_source_disabled("P", folder, disabled=True)
+
+    cfg = load_config()
+    cfg.get_profile("P").shared_folders = [folder, single]
+    save_config(cfg)
+
+    # Disable normalizes trailing slashes and is idempotent.
+    assert set_source_disabled("P", f"{folder}/", disabled=True) == folder
+    assert set_source_disabled("P", folder, disabled=True) == folder
+    assert [entry["source"] for entry in list_shared_sources("P")] == [folder, single]
+    assert [entry["enabled"] for entry in list_shared_sources("P")] == [False, True]
+
+    # Relative paths are rejected rather than reinterpreted against a cwd.
+    with pytest.raises(ValueError, match="absolute"):
+        set_source_disabled("P", "relative/path", disabled=True)
+
+    # Re-enabling removes the entry; disabling a non-listed path is an error.
+    assert set_source_disabled("P", folder, disabled=False) == folder
+    assert [entry["enabled"] for entry in list_shared_sources("P")] == [True, True]
+    with pytest.raises(ValueError, match="not a source in the profile"):
+        set_source_disabled("P", str(tmp_path / "missing"), disabled=True)
+
+    # The disabled list is capped at the config limit.
+    many = [f"/library/{idx:04d}" for idx in range(MAX_DISABLED_SOURCES + 5)]
+    cfg = load_config()
+    cfg.get_profile("P").shared_folders = many
+    save_config(cfg)
+    for path in many[: MAX_DISABLED_SOURCES]:
+        set_source_disabled("P", path, disabled=True)
+    with pytest.raises(ValueError, match="can be disabled"):
+        set_source_disabled("P", many[MAX_DISABLED_SOURCES], disabled=True)
+
+
+def test_set_source_disabled_monitor_assignment_round_trip(monkeypatch, tmp_path: Path):
+    """A monitor-specific assignment can be disabled through the same path."""
+    from mint_background_switcher.service import set_source_disabled
+
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    save_config(
+        Config(
+            active_profile="P",
+            profiles={"P": Profile(name="P", monitor_folders={"DP-1": ["/mnt/wallpapers"]})},
+        )
+    )
+    assert set_source_disabled("P", "/mnt/wallpapers", disabled=True) == "/mnt/wallpapers"
+    saved = load_config().get_profile("P")
+    assert saved.disabled_sources == ["/mnt/wallpapers"]
+    # A fully disabled monitor assignment empties its per-monitor pool, and
+    # the per-monitor accessor falls back to the enabled shared pool.
+    assert saved.enabled_monitor_folders.get("DP-1") == []
+    assert saved.enabled_folders_for_monitor("DP-1") == []
+    assert set_source_disabled("P", "/mnt/wallpapers", disabled=False) == "/mnt/wallpapers"
+    assert load_config().get_profile("P").disabled_sources == []
+
+
+def test_disabled_sources_never_rotate_and_reenable_restores_pool(monkeypatch, tmp_path: Path):
+    from mint_background_switcher.service import (
+        list_shared_sources,
+        set_source_disabled,
+    )
+
+    _setup_profile(monkeypatch, tmp_path)
+    disabled_folder = tmp_path / "disabled-folder"
+    disabled_folder.mkdir()
+    _write_images(disabled_folder, count=3)
+    image_dir = tmp_path / "images"
+    expected = {str(path.resolve()) for path in image_dir.glob("*.png")}
+
+    cfg = load_config()
+    profile = cfg.get_profile("P")
+    profile.shared_folders = [str(image_dir), str(disabled_folder)]
+    profile.sequential = True
+    profile.disabled_sources = [str(disabled_folder)]
+    save_config(cfg)
+
+    # While disabled, the folder's pictures never enter the pool.
+    seen: set[str] = set()
+    for seed in range(6):
+        live = switch_once("P", dry_run=False, rng=random.Random(seed))
+        assert live.action == "next"
+        assert all(not str(image).startswith(str(disabled_folder)) for image in live.images)
+        seen.update(live.images)
+    assert seen == expected
+
+    # Re-enabling puts the folder back in rotation without touching the list.
+    assert set_source_disabled("P", str(disabled_folder), disabled=False) == str(disabled_folder)
+    seen = set()
+    for seed in range(9):
+        live = switch_once("P", dry_run=False, rng=random.Random(seed))
+        assert live.action == "next"
+        seen.update(live.images)
+    assert seen == expected | {str(path.resolve()) for path in disabled_folder.glob("*.png")}
+    # The disabled row is still listed, just enabled again.
+    assert [entry["enabled"] for entry in list_shared_sources("P")] == [True, True]
+
+
 def test_excluded_pictures_never_rotate_and_all_excluded_falls_back_to_black(monkeypatch, tmp_path: Path):
     _setup_profile(monkeypatch, tmp_path)
     cfg = load_config()

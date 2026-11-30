@@ -10,6 +10,7 @@ Mint Background Switcher is a Linux Mint/Cinnamon wallpaper switcher for multi-m
 - Optional per-profile ignore name patterns (case-insensitive wildcards such as `thumb*.jpg`) that keep matching picture file names out of rotation.
 - Optional per-profile **Image types** filter (comma-separated list such as `jpg, png, webp`) that keeps rotation limited to the chosen picture formats; empty means all supported types.
 - Optional per-profile **excluded paths** (ignore-folder parity): comma-separated absolute folder or file paths that are never chosen in rotation — a folder entry excludes the folder and everything under it, a file entry excludes exactly that file (up to 20 paths), managed under **Settings → Sources → Folder scanning** or the CLI `exclude-path add|remove|list`.
+- Optional per-profile **disabled sources** (enable/disable parity): temporarily take a shared folder or picture out of rotation without removing it — select its row under **Settings → Sources → Shared picture sources** and choose **Disable** (the row stays, labeled **Disabled**, and rotation skips it in every layout mode) or **Enable** to put it back; the state is saved with the profile, and CLI `source disable <path> | enable <path> | list [--profile NAME]` does the same for scripts.
 - Optional per-profile monitor-orientation matching that prefers landscape pictures on landscape monitors and portrait pictures on portrait monitors.
 - Random no-repeat rotation until each pool is exhausted, with an optional per-profile folder-order mode that cycles pictures in folder order and restarts from the beginning.
 - Optional per-profile **Rotate at startup** toggle that keeps the current background after login instead of rotating right away; the normal interval takes over from there.
@@ -54,6 +55,10 @@ Mint Background Switcher is a Linux Mint/Cinnamon wallpaper switcher for multi-m
 The Settings redesign is being delivered in independently verified increments. See the [product roadmap](ROADMAP.md) and [Settings UI redesign plan](docs/plans/settings-ui-redesign.md) for the implemented and planned work.
 
 ## Change log
+
+### 0.2.43 - 2026-11-30
+
+**Temporarily disable or re-enable a picture source** (JBS source enable/disable parity; roadmap section 4): **Settings → Sources → Shared picture sources** gains **Disable** and **Enable** buttons on the source list row. Selecting a source row and choosing Disable takes that folder or picture out of rotation without removing it: the row stays in the list, its Availability column switches to **Disabled**, and the status line confirms the change (disabling an already-disabled row, or enabling an enabled one, just reports the state); the profile shows the usual **Unsaved** marker until **Save Profile**, so the state survives profile switches and restarts, and removing a disabled row prunes the saved state. Disabled sources are skipped on every rotation path — dry-run previews and live switching, in every layout mode — exactly like a folder that was never configured, and a monitor whose explicit per-monitor assignment is entirely disabled falls back to the enabled shared sources like an unassigned monitor. The state is stored per profile as a bounded list of normalized source paths (up to 200). The CLI gains `mint-background-switcher source disable <path> | enable <path> | list [--profile NAME]` (JSON output; `list` reports every shared source with its enabled state, and disabling a path that is not a listed source — or a relative path — is rejected without mutating the profile). Package version bumped to `0.2.43`.
 
 ### 0.2.41 - 2026-11-28
 

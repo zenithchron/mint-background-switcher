@@ -41,6 +41,7 @@ from .service import (
     black_screen,
     list_excluded_source_paths,
     list_web_sources,
+    list_shared_sources,
     pause,
     previous_wallpaper,
     redraw_current,
@@ -50,6 +51,7 @@ from .service import (
     resume,
     run_loop,
     save_current_wallpaper,
+    set_source_disabled,
     shuffle_monitor_assignments,
     switch_once,
     toggle_pause,
@@ -266,6 +268,29 @@ def build_parser() -> argparse.ArgumentParser:
     ep_remove.add_argument("--profile")
     ep_list = exclude_path_sub.add_parser("list", help="List the profile's excluded source paths")
     ep_list.add_argument("--profile")
+
+    source = sub.add_parser(
+        "source",
+        help="Temporarily disable or re-enable one of the profile's sources (keep the row, skip rotation)",
+    )
+    source_sub = source.add_subparsers(dest="source_command", required=True)
+    src_disable = source_sub.add_parser(
+        "disable",
+        help="Temporarily disable a source (shared folder/picture or monitor assignment)",
+    )
+    src_disable.add_argument("path")
+    src_disable.add_argument("--profile")
+    src_enable = source_sub.add_parser(
+        "enable",
+        help="Re-enable a source that was disabled",
+    )
+    src_enable.add_argument("path")
+    src_enable.add_argument("--profile")
+    src_list = source_sub.add_parser(
+        "list",
+        help="List the profile's shared sources with their enabled state",
+    )
+    src_list.add_argument("--profile")
 
     cached_pictures = sub.add_parser(
         "cached-pictures",
@@ -559,6 +584,28 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         except (ValueError, KeyError) as exc:
             print(f"exclude-path failed: {exc}", file=sys.stderr)
+            return 1
+    if args.command == "source":
+        try:
+            profile_name = load_config(create=False).get_profile(args.profile).name
+            payload: dict[str, object] = {
+                "profile": profile_name,
+                "shared_sources": list_shared_sources(args.profile),
+            }
+            if args.source_command == "disable":
+                payload["changed"] = set_source_disabled(
+                    args.profile, args.path, disabled=True
+                )
+                payload["shared_sources"] = list_shared_sources(args.profile)
+            elif args.source_command == "enable":
+                payload["changed"] = set_source_disabled(
+                    args.profile, args.path, disabled=False
+                )
+                payload["shared_sources"] = list_shared_sources(args.profile)
+            print(json.dumps(payload, indent=2, sort_keys=True))
+            return 0
+        except (ValueError, KeyError) as exc:
+            print(f"source failed: {exc}", file=sys.stderr)
             return 1
     if args.command == "cached-pictures":
         try:

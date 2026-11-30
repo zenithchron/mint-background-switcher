@@ -4,6 +4,20 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.43] - 2026-11-30
+
+### Added
+
+- **Temporarily disable or re-enable a picture source** (JBS source enable/disable parity; roadmap section 4 "Independent source-set add, edit, enable, disable"):
+  - **Settings → Sources → Shared picture sources** gains **Disable** and **Enable** buttons on the source list row. Selecting a source row and choosing Disable takes that folder or picture out of rotation without removing it: the row stays in the list, its Availability column switches from **Available**/**Missing** to **Disabled**, and the status line confirms the change. Enable puts it straight back. Disabling an already-disabled row (or enabling an enabled one) reports the current state instead of changing anything, and the profile shows the usual **Unsaved** marker until you choose **Save Profile** — so a disabled source survives profile switches and restarts, and removing a disabled row while it is disabled prunes the saved state automatically.
+  - Disabled sources are skipped on every rotation path — dry-run previews and live switching, in every layout mode — exactly like a folder you had not configured at all. A monitor whose explicit per-monitor assignment is entirely disabled falls back to the enabled shared sources, exactly like an unassigned monitor. Disabling one source never affects the other sources in the profile.
+  - The state is stored per profile as a small list of source paths (bounded at 200 entries; paths are normalized to absolute form on save and load, so a trailing slash or `~` spelling cannot hide the state).
+  - CLI: `mint-background-switcher source disable <path> | enable <path> | list [--profile NAME]` (JSON output; `list` reports every shared source with its enabled state, disabling a path that is not a listed source — or a relative path — is rejected without mutating the profile, and disabling is idempotent).
+
+### Changed
+
+- Bumped the package version to `0.2.43`.
+
 ## [0.2.42] - 2026-11-29
 
 ### Added

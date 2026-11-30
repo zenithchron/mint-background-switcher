@@ -340,6 +340,8 @@ def test_profile_context_stays_visible_on_every_settings_page(monkeypatch, tmp_p
                 app.shared_sources_tree,
                 app.shared_remove_button,
                 app.shared_reveal_button,
+                app.shared_disable_button,
+                app.shared_enable_button,
                 app.web_sources_tree,
                 app.web_url_entry,
                 app.web_add_url_button,
@@ -3050,6 +3052,88 @@ def test_settings_source_trees_render_typed_rows_with_availability(monkeypatch, 
             ["DP-1", str(shared_dir), "Available"],
             ["DP-1", "/does/not/exist", "Missing"],
         ]
+    finally:
+        app.destroy()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_settings_disable_enable_shared_source_keeps_row_and_persists(monkeypatch, tmp_path):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    monkeypatch.setattr(settings_ui.messagebox, "showinfo", lambda *_args, **_kwargs: None)
+    shared_dir = tmp_path / "wallpapers"
+    shared_dir.mkdir()
+    picture = shared_dir / "one.png"
+    Image.new("RGB", (16, 10), (20, 80, 140)).save(picture)
+    # Seed the profile with both sources so the dirty-state assertions below
+    # observe only the disable/enable edits, not the seeding itself.
+    save_config(
+        Config(
+            active_profile="Default",
+            profiles={
+                "Default": Profile(name="Default", shared_folders=[str(shared_dir), str(picture)])
+            },
+        )
+    )
+    app = settings_ui.SettingsApp()
+
+    def rows():
+        return [
+            [str(value) for value in app.shared_sources_tree.item(child, "values")]
+            for child in app.shared_sources_tree.get_children()
+        ]
+
+    try:
+        app.update_idletasks()
+        app.update()
+        app.notebook.select(app.sources_tab)
+        app.update()
+        app._shared_sources_display = [str(shared_dir), str(picture)]
+        app._refresh_shared_sources_view()
+        app.update()
+        folder_row = app.shared_sources_tree.get_children()[0]
+
+        # No selection -> a hint, no state change.
+        app.shared_disable_button.invoke()
+        app.update()
+        assert "Select a source row first" in app.status_var.get()
+        assert not app.profile_is_dirty()
+
+        # Disable: the row stays, its state becomes Disabled, and the edit is dirty.
+        app.shared_sources_tree.selection_set(folder_row)
+        app.shared_disable_button.invoke()
+        app.update()
+        assert rows()[0][0:3] == ["Folder", str(shared_dir), "Default"]
+        assert rows()[0][3] == "Disabled"
+        assert rows()[1][3] == "Available"
+        assert app.profile_is_dirty()
+
+        # Disabling again is a no-op with feedback.
+        app.shared_disable_button.invoke()
+        app.update()
+        assert "Already disabled" in app.status_var.get()
+
+        # Re-enable restores the availability label and the clean state.
+        app.shared_enable_button.invoke()
+        app.update()
+        assert rows()[0][3] == "Available"
+        assert not app.profile_is_dirty()
+
+        # Disable + Save Profile persists disabled_sources while keeping the row.
+        app.shared_sources_tree.selection_set(app.shared_sources_tree.get_children()[0])
+        app.shared_disable_button.invoke()
+        app.update()
+        assert app._save_current() is True
+        saved = load_config().get_profile("Default")
+        assert saved.shared_folders == [str(shared_dir), str(picture)]
+        assert saved.disabled_sources == [str(shared_dir)]
+
+        # Reloading the profile renders the saved disabled state.
+        app._load_profile("Default")
+        app.update()
+        assert rows()[0][3] == "Disabled"
+        assert rows()[1][3] == "Available"
     finally:
         app.destroy()
 

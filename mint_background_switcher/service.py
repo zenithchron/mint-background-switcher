@@ -19,6 +19,7 @@ from typing import Any
 
 from .availability import CollectionUnavailableError, probe_folders
 from .config import (
+    MAX_DISABLED_SOURCES,
     MAX_EXCLUDED_IMAGES,
     MAX_EXCLUDED_SOURCE_PATHS,
     MAX_EXCLUDED_SOURCE_PATH_LENGTH,
@@ -247,19 +248,19 @@ def clear_excluded_images(profile_name: str | None) -> int:
     return len(_mutate_excluded_images(profile_name, _clear))
 
 
-def _normalized_source_path(raw: object) -> str:
-    """Absolute normalized form of an excluded source path, or raise when unusable.
+def _normalized_source_path(raw: object, *, label: str = "excluded path") -> str:
+    """Absolute normalized form of a source path, or raise when unusable.
 
     Relative entries are rejected rather than reinterpreted against the caller's
-    working directory: an exclusion must mean the same thing in the CLI, the
+    working directory: a source path must mean the same thing in the CLI, the
     Settings window, and the saved config.
     """
     candidate = str(raw or "").strip()
     if not candidate or any(ch in candidate for ch in "\r\n\t"):
-        raise ValueError("excluded path is empty or contains a line break")
+        raise ValueError(f"{label} is empty or contains a line break")
     expanded = os.path.expanduser(candidate)
     if not os.path.isabs(expanded):
-        raise ValueError(f"excluded paths must be absolute (start with / or ~): {candidate}")
+        raise ValueError(f"{label} must be absolute (start with / or ~): {candidate}")
     return os.path.normpath(expanded)
 
 
@@ -308,6 +309,63 @@ def remove_excluded_source_paths(profile_name: str | None, raw_paths: Iterable[s
         return removed
 
     return _mutate_profile(profile_name, _remove)
+
+
+def list_shared_sources(profile_name: str | None = None) -> list[dict[str, object]]:
+    """The profile's shared sources (folders and single pictures) and their
+    enabled state. Read-only: a disabled source is still listed, with
+    ``enabled: false``."""
+    profile = load_config(create=False).get_profile(profile_name)
+    enabled = set(profile.enabled_shared_folders)
+    return [
+        {"source": source, "enabled": source in enabled}
+        for source in profile.shared_folders
+    ]
+
+
+def set_source_disabled(profile_name: str | None, raw_path: str, *, disabled: bool) -> str:
+    """Temporarily disable (or re-enable) one of the profile's sources.
+
+    The source must already be in the profile: a shared source or a
+    monitor-specific assignment. The folder/picture stays listed in the
+    profile; only its participation in rotation changes. Returns the
+    normalized path that was set.
+    """
+
+    def _set(profile: Profile) -> str:
+        normalized = _normalized_source_path(raw_path, label="source")
+        listed = set()
+        for source in [
+            *profile.shared_folders,
+            *[folder for folders in profile.monitor_folders.values() for folder in folders],
+        ]:
+            try:
+                listed.add(_normalized_source_path(source, label="source"))
+            except ValueError:
+                # A malformed (e.g. relative) entry stays unmatched instead of
+                # failing every disable/enable call in the profile.
+                continue
+        if normalized not in listed:
+            raise ValueError(
+                f"not a source in the profile: {normalized} "
+                "(add it to the shared sources or a monitor assignment first)"
+            )
+        current = {_normalized_source_path(p, label="source") for p in profile.disabled_sources}
+        if disabled:
+            if normalized in current:
+                return normalized
+            if len(profile.disabled_sources) >= MAX_DISABLED_SOURCES:
+                raise ValueError(f"at most {MAX_DISABLED_SOURCES} sources can be disabled")
+            profile.disabled_sources.append(normalized)
+        else:
+            profile.disabled_sources = [
+                path
+                for path in profile.disabled_sources
+                if _normalized_source_path(path, label="source") != normalized
+            ]
+        return normalized
+
+    return _mutate_profile(profile_name, _set)
 
 
 def _web_sources_pool_folders(
@@ -987,7 +1045,12 @@ def night_schedule_action(profile: Profile, state: RuntimeState, now: datetime) 
 
 
 def _profile_collection_folders(profile: Profile) -> list[str]:
-    """Every folder (or single image file) the profile's sources can reference."""
+    """Every enabled folder (or single image file) the profile's sources can reference.
+
+    Disabled sources are intentionally offline, so an unresponsive disabled
+    drive must not reject the switch.
+    """
+
     folders: list[str] = []
     seen: set[str] = set()
 
@@ -997,9 +1060,9 @@ def _profile_collection_folders(profile: Profile) -> list[str]:
             seen.add(key)
             folders.append(key)
 
-    for raw in profile.shared_folders:
+    for raw in profile.enabled_shared_folders:
         add(raw)
-    for monitor_folders in profile.monitor_folders.values():
+    for monitor_folders in profile.enabled_monitor_folders.values():
         for raw in monitor_folders:
             add(raw)
     return folders
@@ -1096,6 +1159,10 @@ def _switch_once_with_state(
     cfg = load_config()
     profile = cfg.get_profile(profile_name)
     excluded_paths = _exclusion_match_set(profile)
+    # Disabled sources stay in the profile but never join the rotation pool
+    # (JBS source enable/disable parity); computing them once keeps every
+    # layout branch below consistent.
+    shared_folders = profile.enabled_shared_folders
     working_directory = ensure_configured_working_directory(cfg)
     web_folders, web_source_statuses = _web_sources_pool_folders(
         profile,
@@ -1129,7 +1196,7 @@ def _switch_once_with_state(
     overlay_note: str = ""
     if profile.mode == "span":
         pool = _load_image_pool(
-            [*profile.shared_folders, *web_folders],
+            [*shared_folders, *web_folders],
             profile.recursive,
             dry_run=dry_run,
             index=index,
@@ -1176,7 +1243,7 @@ def _switch_once_with_state(
             )
     elif profile.mode == "montage":
         pool = _load_image_pool(
-            [*profile.shared_folders, *web_folders],
+            [*shared_folders, *web_folders],
             profile.recursive,
             dry_run=dry_run,
             index=index,
@@ -1233,7 +1300,7 @@ def _switch_once_with_state(
             )
     elif profile.mode == "collage":
         pool = _load_image_pool(
-            [*profile.shared_folders, *web_folders],
+            [*shared_folders, *web_folders],
             profile.recursive,
             dry_run=dry_run,
             index=index,
@@ -1322,7 +1389,7 @@ def _switch_once_with_state(
                 break
     elif profile.mode == "postcard":
         pool = _load_image_pool(
-            [*profile.shared_folders, *web_folders],
+            [*shared_folders, *web_folders],
             profile.recursive,
             dry_run=dry_run,
             index=index,
@@ -1407,7 +1474,7 @@ def _switch_once_with_state(
                 break
     elif profile.mode == "polaroid":
         pool = _load_image_pool(
-            [*profile.shared_folders, *web_folders],
+            [*shared_folders, *web_folders],
             profile.recursive,
             dry_run=dry_run,
             index=index,
@@ -1491,7 +1558,7 @@ def _switch_once_with_state(
                 break
     elif profile.mode == "same":
         pool = _load_image_pool(
-            [*profile.shared_folders, *web_folders],
+            [*shared_folders, *web_folders],
             profile.recursive,
             dry_run=dry_run,
             index=index,
@@ -1545,7 +1612,7 @@ def _switch_once_with_state(
             )
     elif profile.mode == "shared":
         pool = _load_image_pool(
-            [*profile.shared_folders, *web_folders],
+            [*shared_folders, *web_folders],
             profile.recursive,
             dry_run=dry_run,
             index=index,
@@ -1603,7 +1670,7 @@ def _switch_once_with_state(
         pools_by_monitor: dict[str, _ImagePool] = {}
         missing_monitors: list[str] = []
         for monitor in monitors:
-            folders = [*profile.folders_for_monitor(monitor.name), *web_folders]
+            folders = [*profile.enabled_folders_for_monitor(monitor.name), *web_folders]
             pool = _load_image_pool(
                 folders,
                 profile.recursive,

@@ -122,6 +122,11 @@ MAX_EXCLUDED_PATH_LENGTH = 4096
 # matching work; relative entries are dropped rather than altered.
 MAX_EXCLUDED_SOURCE_PATHS = 20
 MAX_EXCLUDED_SOURCE_PATH_LENGTH = 4096
+# Disabled sources (JBS source enable/disable parity): a disabled folder or
+# picture stays in the profile's source list but is skipped by rotation until
+# re-enabled. Bound the list so a malformed saved value can never balloon the
+# config or the per-rotation matching work.
+MAX_DISABLED_SOURCES = 200
 # Collage image count bounds: 5 is the classic asymmetric mosaic; fewer or
 # more pictures use a deterministic grid layout. Out-of-range saved values
 # are clamped so a malformed config can never request an unsupported mosaic.
@@ -284,6 +289,22 @@ def _coerce_min_image_size(value: Any, default: int = 0) -> int:
     except (TypeError, ValueError, OverflowError):
         return default
     return max(0, min(size, 100_000))
+
+
+def _source_match_key(path: str) -> str:
+    """Canonical string form for comparing listed and disabled source paths.
+
+    ``shared_folders`` keeps the user's raw entries, while ``disabled_sources``
+    stores normalized absolute paths; compare both sides canonically so a
+    trailing slash or ``~`` spelling difference cannot defeat the match.
+    """
+
+    text = str(path).strip()
+    try:
+        expanded = os.path.expanduser(text)
+    except (RuntimeError, ValueError):
+        return text
+    return os.path.normpath(expanded)
 
 
 def _coerce_str_list(value: Any) -> list[str]:
@@ -451,6 +472,40 @@ def _coerce_excluded_source_paths(value: Any) -> list[str]:
     return paths
 
 
+def _coerce_disabled_sources(value: Any) -> list[str]:
+    """Normalize a saved disabled-source list.
+
+    Entries are absolute normalized paths; relative, over-long, and duplicate
+    entries are dropped so a malformed config can never disable the wrong
+    source or balloon the config.
+    """
+
+    if not isinstance(value, (list, tuple)):
+        return []
+    paths: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        if item is None:
+            continue
+        text = str(item).strip()
+        if not text or len(text) > MAX_EXCLUDED_SOURCE_PATH_LENGTH:
+            continue
+        try:
+            expanded = os.path.expanduser(text)
+        except (RuntimeError, ValueError):
+            continue
+        if not os.path.isabs(expanded):
+            continue
+        normalized = os.path.normpath(expanded)
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        paths.append(normalized)
+        if len(paths) >= MAX_DISABLED_SOURCES:
+            break
+    return paths
+
+
 @dataclass(slots=True)
 class Profile:
     name: str
@@ -534,6 +589,13 @@ class Profile:
     # Appended last so the legacy positional-argument order stays stable (see
     # tests/test_config.py::test_postcard_background_preserves_legacy_profile_positional_arguments).
     excluded_paths: list[str] = field(default_factory=list)
+    # Sources the user has temporarily disabled (JBS source enable/disable
+    # parity). Entries stay in shared_folders/monitor_folders but are skipped
+    # by rotation until re-enabled; a monitor whose explicit assignment is
+    # entirely disabled falls back to the enabled shared sources. Appended
+    # last so the legacy positional-argument order stays stable (see
+    # tests/test_config.py::test_postcard_background_preserves_legacy_profile_positional_arguments).
+    disabled_sources: list[str] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, name: str, data: dict[str, Any]) -> "Profile":
@@ -605,6 +667,7 @@ class Profile:
                 data.get("fade_transition_seconds", DEFAULT_FADE_TRANSITION_SECONDS)
             ),
             excluded_paths=_coerce_excluded_source_paths(data.get("excluded_paths", [])),
+            disabled_sources=_coerce_disabled_sources(data.get("disabled_sources", [])),
             desktop=str(data.get("desktop", "auto")),
             effect=effect,
             bar_color=bar_color,
@@ -658,6 +721,7 @@ class Profile:
             "redraw_on_topology_change": self.redraw_on_topology_change,
             "fade_transition_seconds": self.fade_transition_seconds,
             "excluded_paths": list(self.excluded_paths),
+            "disabled_sources": list(self.disabled_sources),
             "web_sources": [dict(entry) for entry in self.web_sources],
             "overlay_title": self.overlay_title,
             "overlay_artist": self.overlay_artist,
@@ -683,6 +747,39 @@ class Profile:
     def folders_for_monitor(self, monitor_name: str) -> list[str]:
         folders = self.monitor_folders.get(monitor_name) or self.monitor_folders.get(str(monitor_name)) or []
         return folders or self.shared_folders
+
+    @property
+    def _disabled_source_keys(self) -> set[str]:
+        return {_source_match_key(path) for path in self.disabled_sources}
+
+    @property
+    def enabled_shared_folders(self) -> list[str]:
+        """Shared sources that are not disabled (disabled ones stay listed)."""
+        disabled = self._disabled_source_keys
+        return [folder for folder in self.shared_folders if _source_match_key(folder) not in disabled]
+
+    @property
+    def enabled_monitor_folders(self) -> dict[str, list[str]]:
+        """Per-monitor explicit assignments with disabled sources removed."""
+        disabled = self._disabled_source_keys
+        return {
+            monitor: [folder for folder in folders if _source_match_key(folder) not in disabled]
+            for monitor, folders in self.monitor_folders.items()
+        }
+
+    def enabled_folders_for_monitor(self, monitor_name: str) -> list[str]:
+        """Like ``folders_for_monitor``, skipping disabled sources.
+
+        A monitor whose explicit assignment is entirely disabled falls back
+        to the enabled shared sources, exactly like an unassigned monitor.
+        """
+
+        enabled = (
+            self.enabled_monitor_folders.get(monitor_name)
+            or self.enabled_monitor_folders.get(str(monitor_name))
+            or []
+        )
+        return enabled or self.enabled_shared_folders
 
 
 @dataclass(slots=True)

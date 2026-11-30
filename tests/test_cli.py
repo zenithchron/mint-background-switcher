@@ -170,3 +170,53 @@ def test_exclude_path_add_list_remove_round_trip(monkeypatch, tmp_path, capsys):
     assert cli.main(["exclude-path", "remove", "/never/added"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["removed"] == []
+
+
+def test_source_disable_enable_list_round_trip(monkeypatch, tmp_path, capsys):
+    from mint_background_switcher.config import Config, Profile, save_config
+
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    save_config(Config(active_profile="P", profiles={"P": Profile(name="P")}))
+
+    folder = str(tmp_path / "wallpapers")
+    single = str(tmp_path / "keep.png")
+    cfg = Config(active_profile="P", profiles={"P": Profile(name="P", shared_folders=[folder, single])})
+    save_config(cfg)
+
+    # list reports every shared source with its enabled state
+    assert cli.main(["source", "list"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out == {
+        "profile": "P",
+        "shared_sources": [
+            {"source": folder, "enabled": True},
+            {"source": single, "enabled": True},
+        ],
+    }
+
+    # disable normalizes trailing slashes and reports the source as disabled
+    assert cli.main(["source", "disable", f"{folder}/"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["changed"] == folder
+    assert out["shared_sources"] == [
+        {"source": folder, "enabled": False},
+        {"source": single, "enabled": True},
+    ]
+
+    # re-enabling restores the enabled state
+    assert cli.main(["source", "enable", folder]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["changed"] == folder
+    assert out["shared_sources"][0]["enabled"] is True
+
+    # disabling a path that is not a listed source fails without mutating
+    assert cli.main(["source", "disable", str(tmp_path / "missing.png")]) == 1
+    err = capsys.readouterr().err
+    assert "not a source in the profile" in err
+
+    # relative paths are rejected
+    assert cli.main(["source", "disable", "relative/path"]) == 1
+    assert "absolute" in capsys.readouterr().err
+    assert cli.main(["source", "list"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert all(entry["enabled"] for entry in out["shared_sources"])

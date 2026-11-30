@@ -40,6 +40,7 @@ from .config import (
     FIT_MODE_LABEL_TO_VALUE,
     MAX_IGNORE_PATTERN_LENGTH,
     MAX_IGNORE_PATTERNS,
+    MAX_DISABLED_SOURCES,
     MAX_IDLE_SECONDS,
     MAX_FADE_TRANSITION_SECONDS,
     MAX_POST_SWITCH_COMMAND_LENGTH,
@@ -50,6 +51,7 @@ from .config import (
     POSTCARD_BACKGROUND_CHOICES,
     Config,
     Profile,
+    _source_match_key,
     load_config,
     parse_night_time,
     save_config,
@@ -919,6 +921,10 @@ class SettingsApp(tk.Tk):
             wraplength=860,
         ).pack(anchor="w")
         self._shared_sources_display: list[str] = []
+        # Sources the user has temporarily disabled (JBS enable/disable parity).
+        # Keyed by canonical path so a trailing-slash spelling difference in the
+        # list cannot hide the state; the rows themselves stay in the display.
+        self._disabled_sources_display: set[str] = set()
         # height=1 keeps the Sources page inside the fixed 944x668 window in
         # both ttk themes; the frame's expand=True grows the tree (and its
         # scrollbar stays live) with any spare page height.
@@ -966,6 +972,18 @@ class SettingsApp(tk.Tk):
             command=self._reveal_selected_shared_source,
         )
         self.shared_reveal_button.pack(side=tk.LEFT, padx=(8, 0))
+        self.shared_disable_button = ttk.Button(
+            shared_buttons,
+            text="Disable",
+            command=self._disable_selected_shared_source,
+        )
+        self.shared_disable_button.pack(side=tk.LEFT, padx=(8, 0))
+        self.shared_enable_button = ttk.Button(
+            shared_buttons,
+            text="Enable",
+            command=self._enable_selected_shared_source,
+        )
+        self.shared_enable_button.pack(side=tk.LEFT, padx=(8, 0))
 
         web_frame = ttk.LabelFrame(
             self.sources_tab,
@@ -2090,6 +2108,7 @@ class SettingsApp(tk.Tk):
         self.polaroid_captions_var.set(profile.polaroid_captions)
         self.collage_count_var.set(profile.collage_count)
         self._shared_sources_display = [str(p) for p in profile.shared_folders]
+        self._disabled_sources_display = self._disabled_source_keys(profile)
         self._refresh_shared_sources_view()
         if vars(self).get("web_sources_tree") is not None:
             self._web_sources_display = [
@@ -2259,6 +2278,17 @@ class SettingsApp(tk.Tk):
             pass
         return "Picture" if path.suffix.lower() in _SOURCE_PICTURE_EXTENSIONS else "Folder"
 
+    def _disabled_or_availability(self, location: str) -> str:
+        """Row state label: a disabled source is "Disabled" even if it exists."""
+        display = self._optional_attr("_disabled_sources_display")
+        if display and _source_match_key(location) in display:
+            return "Disabled"
+        return self._source_availability(location)
+
+    def _disabled_source_keys(self, profile: "Profile") -> set[str]:
+        """Canonical keys of the profile's disabled sources."""
+        return {_source_match_key(path) for path in profile.disabled_sources}
+
     @staticmethod
     def _configure_source_tree(tree: "ttk.Treeview") -> None:
         tree.heading("type", text="Type")
@@ -2299,7 +2329,7 @@ class SettingsApp(tk.Tk):
                     self._shared_source_type(location),
                     location,
                     scope,
-                    self._source_availability(location),
+                    self._disabled_or_availability(location),
                 ),
             )
 
@@ -2335,7 +2365,7 @@ class SettingsApp(tk.Tk):
                 tree.insert(
                     "",
                     tk.END,
-                    values=(monitor, path, self._source_availability(path)),
+                    values=(monitor, path, self._disabled_or_availability(path)),
                 )
 
     def _selected_tree_location(self, tree: "ttk.Treeview") -> str | None:
@@ -2353,6 +2383,19 @@ class SettingsApp(tk.Tk):
         if display is None:
             return list(existing.shared_folders) if existing is not None else []
         return [str(location).strip() for location in display if str(location).strip()]
+
+    def _disabled_sources_from_display(self, existing: "Profile | None") -> list[str]:
+        """Disabled sources for save: the toggled rows, kept only while their
+        source is still listed (shared or monitor), in canonical form."""
+        display = vars(self).get("_disabled_sources_display")
+        if display is None:
+            return list(existing.disabled_sources) if existing is not None else []
+        listed = {_source_match_key(path) for path in self._shared_sources_from_display(existing)}
+        for paths in self._current_monitor_folders().values():
+            listed.update(_source_match_key(path) for path in paths)
+        # Cap like load_config does, so a save never persists entries the next
+        # load would silently drop (which would re-enable them).
+        return sorted(key for key in display if key in listed)[:MAX_DISABLED_SOURCES]
 
     def _profile_from_fields(self, name: str) -> Profile:
         postcard_count_var = vars(self).get("postcard_count_var")
@@ -2697,6 +2740,7 @@ class SettingsApp(tk.Tk):
             redraw_on_topology_change=redraw_on_topology_change,
             excluded_images=excluded_images,
             excluded_paths=excluded_paths,
+            disabled_sources=self._disabled_sources_from_display(existing),
             web_sources=web_sources,
             overlay_title=overlay_title,
             overlay_artist=overlay_artist,
@@ -2746,6 +2790,10 @@ class SettingsApp(tk.Tk):
         data = dataclasses.asdict(profile)
         data.pop("excluded_images", None)
         data.pop("name", None)
+        # disabled_sources is a set semantically: the UI emits it sorted while
+        # the CLI appends in call order, so compare order-independently or a
+        # profile saved from the CLI reads as perpetually "Unsaved".
+        data["disabled_sources"] = sorted(data.get("disabled_sources") or ())
         return data
 
     def _current_profile_snapshot(self) -> Profile | None:
@@ -3066,6 +3114,9 @@ class SettingsApp(tk.Tk):
             self._refresh_shared_sources_view()
             return
         self._shared_sources_display.remove(location)
+        # Prune the disable state too: otherwise re-adding the same path in
+        # this session would resurrect it as Disabled on the next save.
+        self._disabled_sources_display.discard(_source_match_key(location))
         self._refresh_shared_sources_view()
         self._refresh_unsaved_indicator()
         self._set_status(
@@ -3099,6 +3150,60 @@ class SettingsApp(tk.Tk):
                 )
         except Exception as exc:
             messagebox.showerror("Could not reveal source", str(exc), parent=self)
+
+    def _set_selected_shared_source_disabled(self, disabled: bool) -> None:
+        """Temporarily disable or re-enable the selected shared source row."""
+        if self._any_worker_busy():
+            return
+        location = self._selected_tree_location(self.shared_sources_tree)
+        if location is None:
+            self._set_status(
+                "Select a source row first, then choose "
+                + ("Disable" if disabled else "Enable")
+                + "."
+            )
+            return
+        if location not in self._shared_sources_display:
+            self._refresh_shared_sources_view()
+            return
+        key = _source_match_key(location)
+        if disabled and key in self._disabled_sources_display:
+            self._set_status(f"Already disabled: {location}")
+            return
+        if not disabled and key not in self._disabled_sources_display:
+            self._set_status(f"Already enabled: {location}")
+            return
+        if disabled:
+            self._disabled_sources_display.add(key)
+            action = "Disabled"
+        else:
+            self._disabled_sources_display.discard(key)
+            action = "Re-enabled"
+        self._refresh_shared_sources_view()
+        # The refresh rebuilds every row and clears the selection; keep the
+        # toggled row selected so a repeat click reports "Already disabled"/
+        # "Already enabled" instead of asking to select a row again.
+        self._restore_shared_row_selection(location)
+        self._refresh_monitor_assignments_view()
+        self._refresh_unsaved_indicator()
+        self._set_status(
+            f"{action}: {location} — it stays in the list but rotation skips it "
+            "until you change it back. Choose Save Profile to keep this change."
+        )
+
+    def _restore_shared_row_selection(self, location: str) -> None:
+        """Re-select the row for ``location`` after a shared-tree refresh."""
+        for child in self.shared_sources_tree.get_children():
+            values = self.shared_sources_tree.item(child, "values")
+            if len(values) > 1 and str(values[1]) == location:
+                self.shared_sources_tree.selection_set(child)
+                return
+
+    def _disable_selected_shared_source(self) -> None:
+        self._set_selected_shared_source_disabled(True)
+
+    def _enable_selected_shared_source(self) -> None:
+        self._set_selected_shared_source_disabled(False)
 
     def _web_source_entries(self) -> list[tuple[str, str]]:
         """Current (kind, url) pairs from the web source rows, deduped by URL."""

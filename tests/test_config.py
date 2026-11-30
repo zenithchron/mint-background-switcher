@@ -142,6 +142,73 @@ def test_excluded_paths_roundtrip_and_coercion():
     assert Profile.from_dict("P", {"excluded_paths": [over]}).excluded_paths == []
 
 
+def test_disabled_sources_roundtrip_and_coercion():
+    from mint_background_switcher.config import MAX_DISABLED_SOURCES
+
+    assert Profile(name="P").disabled_sources == []
+
+    loaded = Profile.from_dict("P", {"disabled_sources": ["/photos/sunsets", "~/Pictures/wallpapers"]})
+    assert loaded.disabled_sources == ["/photos/sunsets", os.path.expanduser("~/Pictures/wallpapers")]
+    assert all(os.path.isabs(path) for path in loaded.disabled_sources)
+    assert loaded.to_dict()["disabled_sources"] == loaded.disabled_sources
+
+    # Missing and non-list values fall back to an empty list.
+    assert Profile.from_dict("P", {}).disabled_sources == []
+    assert Profile.from_dict("P", {"disabled_sources": "/photos/sunsets"}).disabled_sources == []
+    assert Profile.from_dict("P", {"disabled_sources": None}).disabled_sources == []
+
+    # Relative entries are dropped (never reinterpreted against a working directory).
+    assert Profile.from_dict("P", {"disabled_sources": ["photos/sunsets"]}).disabled_sources == []
+    # Whitespace is trimmed, duplicates collapse, order is preserved.
+    assert Profile.from_dict("P", {"disabled_sources": [" /a ", "/a", "/a/", "/b"]}).disabled_sources == ["/a", "/b"]
+    # Blank entries are dropped; oversized lists are capped; over-long entries are dropped.
+    assert Profile.from_dict("P", {"disabled_sources": ["", "   "]}).disabled_sources == []
+    many = [f"/pics/{i}" for i in range(MAX_DISABLED_SOURCES + 10)]
+    assert len(Profile.from_dict("P", {"disabled_sources": many}).disabled_sources) == MAX_DISABLED_SOURCES
+    at_limit = "/" + "x" * (MAX_EXCLUDED_SOURCE_PATH_LENGTH - 1)
+    assert Profile.from_dict("P", {"disabled_sources": [at_limit]}).disabled_sources == [at_limit]
+    over = "/" + "x" * (MAX_EXCLUDED_SOURCE_PATH_LENGTH - 1 + 1)
+    assert Profile.from_dict("P", {"disabled_sources": [over]}).disabled_sources == []
+
+
+def test_enabled_shared_folders_respect_disabled_sources():
+    profile = Profile(
+        name="P",
+        shared_folders=["/a", "/b", "/c"],
+        disabled_sources=["/b"],
+    )
+    assert profile.enabled_shared_folders == ["/a", "/c"]
+    # None disabled -> all shared folders.
+    assert Profile(name="P", shared_folders=["/a", "/b"]).enabled_shared_folders == ["/a", "/b"]
+    # A trailing-slash spelling difference still matches (canonical comparison).
+    p2 = Profile(name="P", shared_folders=["/a/"], disabled_sources=["/a"])
+    assert p2.enabled_shared_folders == []
+
+
+def test_enabled_folders_for_monitor_falls_back_to_enabled_shared():
+    profile = Profile(
+        name="P",
+        shared_folders=["/shared-a", "/shared-b"],
+        monitor_folders={"mon": ["/mon-a", "/shared-a"]},
+        disabled_sources=["/mon-a", "/shared-a"],
+    )
+    # Explicit assignment fully disabled -> fall back to enabled shared.
+    assert profile.enabled_folders_for_monitor("mon") == ["/shared-b"]
+    # Unassigned monitor -> enabled shared.
+    assert profile.enabled_folders_for_monitor("other") == ["/shared-b"]
+
+    profile2 = Profile(
+        name="P",
+        shared_folders=["/shared-a"],
+        monitor_folders={"mon": ["/mon-a", "/mon-b"]},
+        disabled_sources=["/mon-a"],
+    )
+    # Partially disabled assignment keeps the remaining folders.
+    assert profile2.enabled_folders_for_monitor("mon") == ["/mon-b"]
+    # enabled_monitor_folders only filters explicit assignments.
+    assert profile2.enabled_monitor_folders == {"mon": ["/mon-b"]}
+
+
 def test_image_types_roundtrip_and_coercion():
     assert Profile(name="P").image_types == []
 
