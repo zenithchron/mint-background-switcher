@@ -544,6 +544,46 @@ class TwoRowNotebook(ttk.Frame):
         return "break"
 
 
+
+# How much shorter the fitted Location column keeps itself than the tree's
+# full width. A stretch=True column instead re-requests the tree's whole
+# allocation, and the theme border then lands the requested width *past* the
+# allocation (912 requested in a 910 px allocation under the default theme;
+# the clam theme's wider border is worse), which clips the tree under the
+# fixed 944x668 test geometry. Fitting Location to allocation-minus-reserve
+# keeps the requested width below the allocation under any theme while still
+# handing Location every practical spare pixel.
+_LOCATION_COLUMN_RESERVE = 16
+
+
+def _bind_location_column_fit(tree: "ttk.Treeview", fixed_total: int) -> None:
+    """Fit the Location column to the tree's live width as it is resized.
+
+    The other columns keep their fixed widths (``fixed_total`` px together);
+    Location absorbs the rest so long paths can use the full width of wide
+    windows instead of clipping mid-path while the leftover sits empty in
+    the final column.
+    """
+
+    def _fit(_event=None) -> None:
+        width = tree.winfo_width()
+        if width <= 1:  # not allocated yet
+            return
+        new_width = max(200, width - fixed_total - _LOCATION_COLUMN_RESERVE)
+        if new_width != int(tree.column("location", "width")):
+            tree.column("location", width=new_width)
+            # A column-width change does not re-issue the tree's geometry
+            # request: on a grow the request tracks the new columns, but on a
+            # shrink it stays stale-high and the fixed-geometry assertion
+            # (winfo_width() >= winfo_reqwidth()) fails by the delta. Re-
+            # applying the tree's own height (always a value no-op here) makes
+            # the treewidget re-issue its geometry request from the columns
+            # just set, so the requested width can move downward too.
+            tree.configure(height=tree.cget("height"))
+
+    tree.bind("<Configure>", _fit)
+
+
 class SettingsApp(tk.Tk):
     # Fields that feed _profile_from_fields; changes to any of them make the
     # loaded profile dirty (safe edit lifecycle, roadmap increment 5).
@@ -2295,25 +2335,27 @@ class SettingsApp(tk.Tk):
         tree.heading("location", text="Location")
         tree.heading("scope", text="Scope")
         tree.heading("availability", text="Availability")
-        # Fixed column widths (no stretch): a stretch column re-requests the
-        # full allocation, and the clam theme's wider tree border then pushes
-        # winfo_reqwidth past the allocation by the border delta, clipping the
-        # row under the fixed 944x668 geometry. Fixed widths keep reqwidth
-        # deterministic and 20+ px inside the page width in both themes.
+        # Metadata columns stay fixed; the Location column is fitted to the
+        # tree's live width (see _bind_location_column_fit) so long paths use
+        # the full width of wide windows instead of clipping mid-path while
+        # the spare width sits empty in the last column. The initial 560 is
+        # only the pre-layout default.
         tree.column("type", width=88, stretch=False)
         tree.column("location", width=560, stretch=False)
         tree.column("scope", width=110, stretch=False)
         tree.column("availability", width=120, stretch=False)
+        _bind_location_column_fit(tree, 88 + 110 + 120)
 
     @staticmethod
     def _configure_assignments_tree(tree: "ttk.Treeview") -> None:
         tree.heading("monitor", text="Screen")
         tree.heading("location", text="Folder")
         tree.heading("availability", text="Availability")
-        # Fixed widths for the same clam-border margin reason as the source rows.
+        # Same live-width split as the source rows.
         tree.column("monitor", width=160, stretch=False)
         tree.column("location", width=480, stretch=False)
         tree.column("availability", width=120, stretch=False)
+        _bind_location_column_fit(tree, 160 + 120)
 
     def _refresh_shared_sources_view(self) -> None:
         tree = vars(self).get("shared_sources_tree")

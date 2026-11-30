@@ -4,6 +4,12 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.44] - 2026-11-30
+
+### Fixed
+
+- **Settings → Sources: long folder paths squished and clipped.** In wide windows the **Location** column of the **Shared picture sources** and **Monitor assignments** tables stayed at its fixed 560 px width, cutting long paths (for example `/media/…/SST Express/AD/BI/Wallpapers/Curated/Pano`) mid-text while the leftover window width sat empty past the last column. The Location column now takes the window's spare width (the Type/Scope/Availability — and Screen/Availability — columns keep their sizes), so the full path is visible, and it re-fits live when you resize the settings window. The fixed 944×668 layout is unchanged: nothing overflows at the minimum window size under any ttk theme.
+
 ## [0.2.43] - 2026-11-30
 
 ### Added
