@@ -4,6 +4,14 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.46] - 2026-12-01
+
+### Fixed
+
+- **Unresponsive app when the picture folder's drive is dead.** Two holes made a dead or half-dead picture collection wedge Mint Background Switcher even with the availability check in place:
+  - The pre-switch probe only touched each collection folder's *root*. A network mount whose root still answers but whose subdirectories block (a share that dies mid-scan, a stale SMB/CIFS mount) passed the probe and then hung the in-process rotation scan forever, freezing the tray rotation queue. The probe now walks the collection's full directory tree — the same `os.walk` the scan uses — inside its bounded child process, so a mount that dies mid-scan is rejected with the usual typed failure (previous profile keeps operating) within the deadline.
+  - The Settings window asked each source row's reachability with a direct `Path.exists()` on the UI thread. On a dead mount that call blocks in the kernel indefinitely, so the whole settings window froze (unclickable, "not responding"). The source tables now start each enabled row as **Checking…** and fill in **Available / Missing / Unresponsive** from the same bounded probe running on background threads — the window stays fully interactive the whole time, and a dead share simply reads "Unresponsive" instead of hanging.
+
 ## [0.2.45] - 2026-11-30
 
 ### Fixed

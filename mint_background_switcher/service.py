@@ -17,7 +17,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .availability import CollectionUnavailableError, probe_folders
+from .availability import (
+    RECURSIVE_PROBE_TIMEOUT_SECONDS,
+    CollectionUnavailableError,
+    probe_folders,
+)
 from .config import (
     MAX_DISABLED_SOURCES,
     MAX_EXCLUDED_IMAGES,
@@ -1073,10 +1077,12 @@ def _reject_unresponsive_collection(profile_name: str | None = None) -> None:
 
     A collection root that blocks in the kernel (a dead network mount) makes
     any in-process scan hang forever with no exception, freezing the caller.
-    The probe is bounded in a child process, so an unresponsive mount
-    surfaces as a quick typed failure and the switch is rejected while the
-    previous profile keeps operating. A *missing* local folder is not
-    rejected here — it keeps the established black-fallback / per-monitor
+    The probe walks the collection's full directory tree (the same
+    ``os.walk`` the rotation scan uses) inside a child process bounded by a
+    wall-clock deadline, so both a root that never answers and a mount that
+    dies mid-scan surface as a quick typed failure; the switch is rejected
+    while the previous profile keeps operating. A *missing* local folder is
+    not rejected here — it keeps the established black-fallback / per-monitor
     fallback behavior.
     """
     cfg = load_config()
@@ -1084,7 +1090,11 @@ def _reject_unresponsive_collection(profile_name: str | None = None) -> None:
     folders = _profile_collection_folders(profile)
     if not folders:
         return
-    probe = probe_folders(folders)
+    probe = probe_folders(
+        folders,
+        timeout=RECURSIVE_PROBE_TIMEOUT_SECONDS,
+        recursive=True,
+    )
     if probe.status in ("unresponsive", "error"):
         raise CollectionUnavailableError(
             f"the picture collection for profile {profile.name!r} is unavailable "

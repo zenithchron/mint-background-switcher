@@ -11,7 +11,7 @@ import pytest
 from PIL import Image
 
 from mint_background_switcher import settings_ui
-from mint_background_switcher.availability import CollectionUnavailableError
+from mint_background_switcher.availability import CollectionUnavailableError, ProbeResult
 from mint_background_switcher.config import (
     Config,
     Profile,
@@ -3020,6 +3020,15 @@ def test_settings_source_trees_render_typed_rows_with_availability(monkeypatch, 
         app._shared_sources_display = [str(shared_dir), str(picture), "/does/not/exist/missing.jpg"]
         app._refresh_shared_sources_view()
         app.update()
+        # Availability is probed off the UI thread; pump until every row's
+        # label has settled past the initial "Checking…".
+        _pump_until(
+            app,
+            lambda: all(
+                app.shared_sources_tree.item(child, "values")[3] != "Checking…"
+                for child in app.shared_sources_tree.get_children()
+            ),
+        )
         rows = [
             [str(value) for value in app.shared_sources_tree.item(child, "values")]
             for child in app.shared_sources_tree.get_children()
@@ -3044,6 +3053,13 @@ def test_settings_source_trees_render_typed_rows_with_availability(monkeypatch, 
         setattr(app, "monitor_folders_data", {"DP-1": [str(shared_dir), "/does/not/exist"]})
         app._refresh_monitor_assignments_view()
         app.update()
+        _pump_until(
+            app,
+            lambda: all(
+                app.monitor_assignments_tree.item(child, "values")[2] != "Checking…"
+                for child in app.monitor_assignments_tree.get_children()
+            ),
+        )
         monitor_rows = [
             [str(value) for value in app.monitor_assignments_tree.item(child, "values")]
             for child in app.monitor_assignments_tree.get_children()
@@ -3052,6 +3068,48 @@ def test_settings_source_trees_render_typed_rows_with_availability(monkeypatch, 
             ["DP-1", str(shared_dir), "Available"],
             ["DP-1", "/does/not/exist", "Missing"],
         ]
+    finally:
+        app.destroy()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_settings_availability_probe_never_freezes_the_window(monkeypatch, tmp_path):
+    """A source on an unresponsive mount must not freeze the settings window.
+
+    This is the regression test for the original freeze: the reachability
+    check runs on a worker thread with a bounded probe, so while it is
+    blocked the UI thread keeps servicing events and the row settles on
+    "Unresponsive" instead of the window hanging forever.
+    """
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+
+    def _blocking_probe(folders, **_kwargs):
+        time.sleep(0.5)  # stand in for a kernel-level D-state block
+        return ProbeResult(status="unresponsive", reason="no response within 5 second(s)")
+
+    monkeypatch.setattr(settings_ui, "probe_folders", _blocking_probe)
+    app = settings_ui.SettingsApp()
+    try:
+        app.update_idletasks()
+        app.update()
+        app.notebook.select(app.sources_tab)
+        app.update()
+        app._shared_sources_display = [str(tmp_path / "pics")]
+        app._refresh_shared_sources_view()
+        # While the probe is "blocked" on the dead mount, the UI thread must
+        # stay responsive: this returns promptly instead of hanging.
+        started = time.monotonic()
+        app.update()
+        assert time.monotonic() - started < 0.5
+        row = app.shared_sources_tree.get_children()[0]
+        assert str(app.shared_sources_tree.item(row, "values")[3]) == "Checking…"
+        _pump_until(
+            app,
+            lambda: str(app.shared_sources_tree.item(row, "values")[3]) != "Checking…",
+        )
+        assert str(app.shared_sources_tree.item(row, "values")[3]) == "Unresponsive"
     finally:
         app.destroy()
 
@@ -3106,6 +3164,7 @@ def test_settings_disable_enable_shared_source_keeps_row_and_persists(monkeypatc
         app.update()
         assert rows()[0][0:3] == ["Folder", str(shared_dir), "Default"]
         assert rows()[0][3] == "Disabled"
+        _pump_until(app, lambda: rows()[1][3] != "Checking…")
         assert rows()[1][3] == "Available"
         assert app.profile_is_dirty()
 
@@ -3117,6 +3176,7 @@ def test_settings_disable_enable_shared_source_keeps_row_and_persists(monkeypatc
         # Re-enable restores the availability label and the clean state.
         app.shared_enable_button.invoke()
         app.update()
+        _pump_until(app, lambda: rows()[0][3] != "Checking…")
         assert rows()[0][3] == "Available"
         assert not app.profile_is_dirty()
 
@@ -3133,6 +3193,7 @@ def test_settings_disable_enable_shared_source_keeps_row_and_persists(monkeypatc
         app._load_profile("Default")
         app.update()
         assert rows()[0][3] == "Disabled"
+        _pump_until(app, lambda: rows()[1][3] != "Checking…")
         assert rows()[1][3] == "Available"
     finally:
         app.destroy()

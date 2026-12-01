@@ -3214,7 +3214,7 @@ def test_toggle_pause_flips_flag_without_switching(monkeypatch, tmp_path: Path):
 
 
 def _unresponsive_probe():
-    return lambda folders: SimpleNamespace(
+    return lambda folders, **_kwargs: SimpleNamespace(
         status="unresponsive", reason="no response within 5 second(s)"
     )
 
@@ -3245,29 +3245,36 @@ def test_switch_once_rejects_probe_infrastructure_error(monkeypatch, tmp_path: P
     monkeypatch.setattr(
         service,
         "probe_folders",
-        lambda folders: SimpleNamespace(status="error", reason="spawn failed"),
+        lambda folders, **_kwargs: SimpleNamespace(status="error", reason="spawn failed"),
     )
     with pytest.raises(service.CollectionUnavailableError):
         switch_once("P")
 
 
-def test_switch_once_probes_the_selected_profiles_folders(monkeypatch, tmp_path: Path):
+def test_switch_once_probes_the_selected_profiles_folders(monkeypatch, tmp_path):
     # The probe must see the deduplicated union of the selected profile's
-    # shared and per-monitor folders — exactly what the switch will read.
+    # shared and per-monitor folders — exactly what the switch will read —
+    # and must probe recursively so a mount that dies mid-scan is rejected
+    # instead of wedging the rotation scan.
     _setup_profile(monkeypatch, tmp_path)
     image_dir = str(tmp_path / "images")
     per_monitor = str(tmp_path / "per-monitor")
     probed: list = []
-    monkeypatch.setattr(
-        service,
-        "probe_folders",
-        lambda folders: probed.append(list(folders)) or SimpleNamespace(status="ok", reason=""),
-    )
+    kwargs_seen: list = []
+
+    def _probe(folders, **kwargs):
+        probed.append(list(folders))
+        kwargs_seen.append(dict(kwargs))
+        return SimpleNamespace(status="ok", reason="")
+
+    monkeypatch.setattr(service, "probe_folders", _probe)
     cfg = load_config()
     cfg.get_profile("P").monitor_folders = {"A": [per_monitor, image_dir]}
     save_config(cfg)
     switch_once("P", dry_run=True)
     assert probed == [[image_dir, per_monitor]]
+    assert kwargs_seen[0]["recursive"] is True
+    assert kwargs_seen[0]["timeout"] == service.RECURSIVE_PROBE_TIMEOUT_SECONDS
 
 
 def test_run_loop_keeps_wallpaper_and_retries_when_collection_unresponsive(

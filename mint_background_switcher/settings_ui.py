@@ -92,7 +92,7 @@ from .overlays import (
     MAX_ZONE_COORD,
     NoDrawZone,
 )
-from .availability import CollectionUnavailableError
+from .availability import CollectionUnavailableError, probe_folders
 from .working_storage import (
     MARKER_FILENAME,
     WorkingDirectoryMigrationCancelled,
@@ -661,6 +661,9 @@ class SettingsApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         _apply_tree_row_height()
+        # Per-tree sequence numbers for in-flight availability probes, keyed
+        # by id(tree); a newer refresh supersedes any probe it re-issues.
+        self._availability_probe_seq: dict[int, int] = {}
         self.title(f"{APP_NAME} Settings — {__version__}")
         self.config_data: Config = load_config()
         self.profile_var = tk.StringVar(value=self.config_data.active_profile)
@@ -2317,32 +2320,115 @@ class SettingsApp(tk.Tk):
     # read-only renderings of the display lists; edits go through the
     # add/remove/reveal handlers so the config schema stays unchanged.
     # ------------------------------------------------------------------
-    @staticmethod
-    def _source_availability(location: str) -> str:
-        """Availability label for a local source row (fail-open)."""
-        try:
-            return "Available" if Path(location).exists() else "Missing"
-        except Exception:
-            return "Missing"
-
-    def _shared_source_type(self, location: str) -> str:
-        """Human kind for one shared source row."""
-        path = Path(location)
-        try:
-            if path.is_dir():
-                return "Folder"
-            if path.is_file():
-                return "Picture"
-        except Exception:
-            pass
-        return "Picture" if path.suffix.lower() in _SOURCE_PICTURE_EXTENSIONS else "Folder"
-
     def _disabled_or_availability(self, location: str) -> str:
-        """Row state label: a disabled source is "Disabled" even if it exists."""
+        """Initial row state label for a local source row.
+
+        A disabled source reads "Disabled" even if it exists; an enabled row
+        starts as "Checking…" and the bounded availability probe (see
+        :meth:`_start_availability_probe`) fills in Available / Missing /
+        Unresponsive. ``Path.exists()`` is deliberately never called on the
+        UI thread here: a source on an unresponsive mount would block the
+        kernel forever and freeze this window.
+        """
         display = self._optional_attr("_disabled_sources_display")
         if display and _source_match_key(location) in display:
             return "Disabled"
-        return self._source_availability(location)
+        return "Checking…"
+
+    def _shared_source_type(self, location: str) -> str:
+        """Initial kind label for a source row, without touching the
+        filesystem.
+
+        Asking the filesystem here would block the UI thread when the row's
+        mount is dead, so the label starts from the extension heuristic and
+        the availability probe corrects it (Folder / Picture) when it
+        answers.
+        """
+        return "Picture" if Path(location).suffix.lower() in _SOURCE_PICTURE_EXTENSIONS else "Folder"
+
+    def _start_availability_probe(
+        self,
+        tree: "ttk.Treeview",
+        locations: list[str],
+        *,
+        type_column: str | None = None,
+    ) -> None:
+        """Probe row reachability off the UI thread.
+
+        Each location is checked with the bounded child-process probe
+        (:func:`~mint_background_switcher.availability.probe_folders`) on its
+        own worker thread, so a dead mount can only delay that row's label —
+        never freeze the window. Results are applied back on the Tk thread;
+        a per-tree sequence number drops results from superseded refreshes.
+        """
+        if not locations:
+            return
+        results = self.__dict__.get("_operation_results")
+        if results is None:
+            return  # no event loop to deliver to (unit-test stand-ins)
+        seq_map = self.__dict__.setdefault("_availability_probe_seq", {})
+        seq = int(seq_map.get(id(tree), 0)) + 1
+        seq_map[id(tree)] = seq
+
+        def _worker(location: str) -> None:
+            try:
+                result = probe_folders([location])
+            except Exception:
+                result = None
+            # Queue handoff: scheduling Tk work from a worker thread is not
+            # allowed (Python 3.14+ raises), so the repeating poller applies
+            # the result on the Tk thread, like every other background op.
+            results.put(
+                ("availability-row", (tree, seq, location, result, type_column), None)
+            )
+
+        for location in locations:
+            threading.Thread(
+                target=_worker,
+                args=(location,),
+                name="mbs-source-availability",
+                daemon=True,
+            ).start()
+
+    def _apply_row_availability(
+        self,
+        seq: int,
+        tree: "ttk.Treeview",
+        location: str,
+        result,
+        type_column: str | None,
+    ) -> None:
+        """Apply one finished row probe to its row (Tk thread only).
+
+        The row is found by location, not by row index: disabled rows
+        remain in the tree, so the probed (enabled) locations do not
+        occupy the same indexes as the rendered rows after an edit.
+        """
+        try:
+            if not tree.winfo_exists():
+                return
+            if int(self.__dict__.get("_availability_probe_seq", {}).get(id(tree), 0)) != seq:
+                return  # a newer refresh superseded this probe
+            if result is None or result.status == "error":
+                return  # the probe itself failed; keep "Checking…"
+            if result.status == "unresponsive":
+                availability = "Unresponsive"
+            elif result.status == "missing":
+                availability = "Missing"
+            else:
+                availability = "Available"
+            for iid in tree.get_children():
+                values = list(tree.item(iid, "values"))
+                if not values or str(values[1]) != location:
+                    continue
+                tree.set(iid, "availability", availability)
+                if type_column:
+                    kind = (result.kinds or {}).get(location)
+                    if kind:
+                        tree.set(iid, type_column, "Folder" if kind == "dir" else "Picture")
+                return
+        except tk.TclError:
+            pass
 
     def _disabled_source_keys(self, profile: "Profile") -> set[str]:
         """Canonical keys of the profile's disabled sources."""
@@ -2382,7 +2468,9 @@ class SettingsApp(tk.Tk):
             return
         scope = str(self.profile_var.get())
         tree.delete(*tree.get_children())
+        probed: list[str] = []
         for location in self._shared_sources_display:
+            availability = self._disabled_or_availability(location)
             tree.insert(
                 "",
                 tk.END,
@@ -2390,9 +2478,12 @@ class SettingsApp(tk.Tk):
                     self._shared_source_type(location),
                     location,
                     scope,
-                    self._disabled_or_availability(location),
+                    availability,
                 ),
             )
+            if availability == "Checking…":
+                probed.append(location)
+        self._start_availability_probe(tree, probed, type_column="type")
 
     def _refresh_web_sources_view(self) -> None:
         tree = vars(self).get("web_sources_tree")
@@ -2421,13 +2512,18 @@ class SettingsApp(tk.Tk):
         if tree is None:
             return
         tree.delete(*tree.get_children())
+        probed: list[str] = []
         for monitor, paths in sorted(self._current_monitor_folders().items()):
             for path in paths:
+                availability = self._disabled_or_availability(path)
                 tree.insert(
                     "",
                     tk.END,
-                    values=(monitor, path, self._disabled_or_availability(path)),
+                    values=(monitor, path, availability),
                 )
+                if availability == "Checking…":
+                    probed.append(path)
+        self._start_availability_probe(tree, probed)
 
     def _selected_tree_location(self, tree: "ttk.Treeview") -> str | None:
         """Location value of the single selected row, or None."""
@@ -3972,6 +4068,10 @@ class SettingsApp(tk.Tk):
         try:
             while True:
                 kind, result, error = self._operation_results.get_nowait()
+                if kind == "availability-row":
+                    tree, seq, location, result, type_column = result
+                    self._apply_row_availability(seq, tree, location, result, type_column)
+                    continue
                 if kind == "migration-progress":
                     completed, total, name = result
                     self.working_status_var.set(f"Copying {completed}/{total}: {name}")
