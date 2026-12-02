@@ -33,7 +33,7 @@ except ImportError:  # pragma: no cover - Linux Mint provides fcntl.
     fcntl = None  # type: ignore[assignment]
 
 from . import APP_ID
-from .autostart import AUTOSTART_MARKERS, disable_autostart, enable_autostart
+from .autostart import AUTOSTART_MARKERS, disable_autostart, enable_autostart, ensure_application_entry
 from .hotkeys import HOTKEY_ACTIONS, registered_hotkey_actions, register_cinnamon_hotkey, shell_command
 from .paths import autostart_file
 from .storage import atomic_write_json_unlocked
@@ -755,6 +755,10 @@ def _activate_record(
             register_cinnamon_hotkey(action_key, command=shell_command([str(launcher), spec.cli_command]))
         except Exception as exc:
             warnings.append(f"Updated the application, but could not rebind the {spec.display_name} hotkey: {exc}")
+    try:
+        ensure_application_entry([str(launcher), "safe-start"])
+    except Exception as exc:
+        warnings.append(f"Updated the application, but could not refresh the application menu entry: {exc}")
     return launcher, tuple(warnings)
 
 

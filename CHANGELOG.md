@@ -4,6 +4,17 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.48] - 2026-12-02
+
+### Added
+
+- **Application menu entry ("Mint Background Switcher").** MBS was previously tray + autostart only, so once the safe-start guard disabled autostart after a failed startup the app had no GUI entry point at all. A managed install now writes (and refreshes) `~/.local/share/applications/mint-background-switcher.desktop`, so the app appears in the Cinnamon application menu. Clicking it runs the same guarded safe-start command as autostart — the safe "start or restart MBS" action.
+- **safe-start is now idempotent.** Re-running `safe-start` (for example, clicking the new menu entry while MBS is already running) detects the live background loop of the current boot — via the guard's phase, pid, and boot id, so a recycled pid after a reboot can't fool it — and exits without starting a second rotation loop.
+
+### Changed
+
+- Bumped the package version to `0.2.48`.
+
 ## [0.2.47] - 2026-12-02
 
 ### Added

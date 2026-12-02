@@ -35,6 +35,12 @@ def _json_response(value, url: str) -> _Response:
     return _Response(json.dumps(value).encode("utf-8"), url=url)
 
 
+@pytest.fixture(autouse=True)
+def _application_data_home(monkeypatch, tmp_path):
+    """Keep the application-menu entry inside tmp, never the real user data dir."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data-home"))
+
+
 def _add_bytes(archive: tarfile.TarFile, name: str, data: bytes, *, mode: int = 0o644) -> None:
     member = tarfile.TarInfo(name)
     member.size = len(data)
@@ -332,6 +338,11 @@ def test_install_release_atomically_manages_launcher_and_preserves_tray_autostar
     autostart_text = autostart.read_text(encoding="utf-8")
     assert f"Exec={updater.managed_launcher()} tray" in autostart_text
     assert "X-GNOME-Autostart-Delay=90" in autostart_text
+    menu_entry = Path(os.environ["XDG_DATA_HOME"]) / "applications" / "mint-background-switcher.desktop"
+    menu_text = menu_entry.read_text(encoding="utf-8")
+    assert "Type=Application" in menu_text
+    assert f"Exec={updater.managed_launcher()} safe-start" in menu_text
+    assert "Icon=preferences-desktop-wallpaper" in menu_text
     assert sentinel.read_text(encoding="utf-8") == '{"keep": true}\n'
     receipt = json.loads((result.record.path / updater.RECEIPT_NAME).read_text(encoding="utf-8"))
     assert receipt["archive_sha256"] == updater.sha256_file(archive)

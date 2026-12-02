@@ -53,3 +53,9 @@ def startup_guard_file() -> Path:
 
 def autostart_file() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "autostart" / "mint-background-switcher.desktop"
+
+
+def application_desktop_file() -> Path:
+    """User application-menu entry (Cinnamon "Applications" list)."""
+    data_home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+    return (data_home / "applications" / f"{APP_DIR_NAME}.desktop").absolute()

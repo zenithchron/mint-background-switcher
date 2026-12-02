@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .hotkeys import source_wrapper_argv
-from .paths import autostart_file
+from .paths import application_desktop_file, autostart_file
 
 AUTOSTART_MARKERS = ("mint-background-switcher", "mint_background_switcher")
 
@@ -85,3 +85,38 @@ def disable_autostart(*, remove_all: bool = True) -> list[Path]:
         except FileNotFoundError:
             pass
     return removed
+
+
+def ensure_application_entry(command: Sequence[str] | str | None = None) -> Path:
+    """Write or refresh the application-menu entry that starts MBS.
+
+    MBS is otherwise tray + autostart only: once the safe-start guard has
+    disabled autostart after a failed startup, the app has no menu presence
+    at all and users who do not use a terminal cannot bring it back. The
+    entry runs the same guarded safe-start command as autostart; safe-start
+    is idempotent (it exits when a background loop is already running on
+    this boot), so clicking the entry is a safe "start or restart MBS".
+    Every managed install rewrites the entry, so ``Exec`` always matches
+    the current managed launcher.
+    """
+    if command is None:
+        exec_line = desktop_exec_line(safe_start_command())
+    elif isinstance(command, str):
+        exec_line = _desktop_exec_arg(command)
+    else:
+        exec_line = desktop_exec_line(command)
+    path = application_desktop_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Version=1.0\n"
+        "Name=Mint Background Switcher\n"
+        "Comment=Start or restart the wallpaper rotation\n"
+        f"Exec={exec_line}\n"
+        "Icon=preferences-desktop-wallpaper\n"
+        "Terminal=false\n"
+        "Categories=DesktopSettings;Settings;\n",
+        encoding="utf-8",
+    )
+    return path

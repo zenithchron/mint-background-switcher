@@ -22,7 +22,7 @@ from .config_io import (
 from .hotkeys import HOTKEY_ACTIONS, register_all_cinnamon_hotkeys, register_cinnamon_hotkey
 from .monitor import detect_monitors
 from .overlays import DEFAULT_OVERLAY_CALENDAR_POSITION, overlays_enabled, read_picture_info, render_overlay_preview
-from .paths import config_file, state_file, startup_guard_file, startup_log_file
+from .paths import application_desktop_file, config_file, state_file, startup_guard_file, startup_log_file
 from .rescue import run_rescue
 from .sources import (
     all_web_source_entries,
@@ -481,6 +481,7 @@ def main(argv: list[str] | None = None) -> int:
             "state_file": str(state_file()),
             "startup_log_file": str(startup_log_file()),
             "startup_guard_file": str(startup_guard_file()),
+            "application_desktop_file": str(application_desktop_file()),
             "config": cfg.to_dict(),
             "state": state.to_dict(),
             "monitors": [_monitor_to_dict(m) for m in detect_monitors()],

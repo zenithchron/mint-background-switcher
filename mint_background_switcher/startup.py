@@ -114,6 +114,19 @@ def _previous_start_incomplete(guard: dict) -> bool:
     return not _previous_start_is_active(guard)
 
 
+def _loop_already_running(guard: dict) -> bool:
+    """True when this boot already has a live background loop.
+
+    The boot id comparison matters: after a reboot a recycled pid must not
+    be mistaken for the previous boot's loop.
+    """
+    return (
+        guard.get("phase") == "ready"
+        and guard.get("boot_id") == _boot_id()
+        and _pid_alive(guard.get("pid"))
+    )
+
+
 def _run_quick_command(args: list[str], timeout: float = 5.0) -> subprocess.CompletedProcess[str]:
     return subprocess.run(args, check=False, capture_output=True, text=True, timeout=timeout)
 
@@ -228,6 +241,9 @@ def safe_start(
     guard = _read_guard()
     if _previous_start_is_active(guard):
         append_startup_log("another safe-start is already in its startup phase; exiting")
+        return 0
+    if _loop_already_running(guard):
+        append_startup_log("a background loop is already running; not starting a second one")
         return 0
     if _previous_start_incomplete(guard):
         removed = disable_autostart()

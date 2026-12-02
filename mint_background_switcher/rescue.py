@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .autostart import disable_autostart
 from .config import load_config
-from .paths import xdg_cache_dir, xdg_config_dir
+from .paths import application_desktop_file, xdg_cache_dir, xdg_config_dir
 from .working_storage import configured_working_directory, validate_working_directory
 
 
@@ -155,6 +155,13 @@ def run_rescue(*, full: bool = False, reboot: bool = False) -> RescueResult:
 
     for removed in disable_autostart():
         actions.append(f"removed autostart {removed}")
+
+    try:
+        entry = application_desktop_file()
+        entry.unlink()
+        actions.append(f"removed menu entry {entry}")
+    except OSError:
+        pass
 
     _kill_matching_processes("mint-background-switcher", actions)
     _kill_matching_processes("mint_background_switcher", actions)

@@ -1,3 +1,5 @@
+import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -107,6 +109,39 @@ def test_safe_start_previous_incomplete_disables_autostart(monkeypatch, tmp_path
     assert rc == 1
     assert not path.exists()
     assert locked_read_json(guard_path)["phase"] == "disabled"
+
+
+def test_safe_start_does_not_start_second_loop_when_one_is_already_running(monkeypatch, tmp_path: Path):
+    """Re-running safe-start (e.g. clicking the menu entry) must never spawn a second rotation loop."""
+    _ready_environment(monkeypatch, tmp_path)
+    monkeypatch.setattr(startup, "_boot_id", lambda: "same-boot")
+    guard_path = startup_guard_file()
+    guard_path.parent.mkdir(parents=True, exist_ok=True)
+    # A live loop from this boot: the test process's own pid is always alive.
+    guard_path.write_text(
+        json.dumps({"phase": "ready", "pid": os.getpid(), "boot_id": "same-boot"}),
+        encoding="utf-8",
+    )
+    loop_calls = []
+
+    rc = startup.safe_start(
+        delay_seconds=0,
+        readiness_timeout_seconds=0,
+        sleep=lambda _seconds: None,
+        loop=lambda *args, **kwargs: loop_calls.append((args, kwargs)),
+    )
+
+    assert rc == 0
+    assert loop_calls == []
+    assert "a background loop is already running" in startup_log_file().read_text(encoding="utf-8")
+
+
+def test_loop_already_running_requires_same_boot_and_live_pid():
+    live = {"phase": "ready", "boot_id": startup._boot_id(), "pid": os.getpid()}  # own pid is always alive
+    assert startup._loop_already_running(live) is True
+    assert startup._loop_already_running({**live, "boot_id": "other-boot"}) is False
+    assert startup._loop_already_running({**live, "phase": "starting"}) is False
+    assert startup._loop_already_running({**live, "pid": None}) is False
 
 
 def test_safe_start_failed_readiness_exits_without_loop(monkeypatch, tmp_path: Path):
