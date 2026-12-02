@@ -449,6 +449,53 @@ def test_all_postcard_background_choices_roundtrip_through_file(tmp_path):
     }
 
 
+def test_default_profile_polaroid_background_is_dark():
+    defaults = Config.from_dict({"active_profile": "P", "profiles": {"P": {"mode": "polaroid"}}})
+    assert defaults.get_profile().polaroid_background == "dark"
+
+
+def test_polaroid_background_is_case_insensitive_and_invalid_falls_back_to_dark():
+    configured = Config.from_dict(
+        {"active_profile": "P", "profiles": {"P": {"polaroid_background": "Watercolor Paper"}}}
+    )
+    assert configured.get_profile().polaroid_background == "watercolor paper"
+    saved = configured.to_dict()["profiles"]["P"]
+    assert saved["polaroid_background"] == "watercolor paper"
+
+    invalid_background = Config.from_dict(
+        {"active_profile": "P", "profiles": {"P": {"polaroid_background": "not-a-style"}}}
+    )
+    assert invalid_background.get_profile().polaroid_background == "dark"
+
+
+def test_all_polaroid_background_choices_roundtrip():
+    for background in POSTCARD_BACKGROUND_CHOICES:
+        configured = Config.from_dict(
+            {"active_profile": "P", "profiles": {"P": {"polaroid_background": background.upper()}}}
+        )
+        assert configured.get_profile().polaroid_background == background
+        assert configured.to_dict()["profiles"]["P"]["polaroid_background"] == background
+
+
+def test_all_polaroid_background_choices_roundtrip_through_file(tmp_path):
+    profiles = {
+        f"Profile {index}": Profile(name=f"Profile {index}", polaroid_background=background)
+        for index, background in enumerate(POSTCARD_BACKGROUND_CHOICES)
+    }
+    path = tmp_path / "config.json"
+    save_config(Config(active_profile="Profile 0", profiles=profiles), path)
+
+    loaded = load_config(path, create=False)
+
+    assert {
+        name: profile.polaroid_background
+        for name, profile in loaded.profiles.items()
+    } == {
+        f"Profile {index}": background
+        for index, background in enumerate(POSTCARD_BACKGROUND_CHOICES)
+    }
+
+
 def test_postcard_and_polaroid_captions_roundtrip():
     for enabled in (False, True):
         profile = Profile(name="P", postcard_captions=enabled, polaroid_captions=enabled)

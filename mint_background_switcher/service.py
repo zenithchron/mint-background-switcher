@@ -1547,6 +1547,7 @@ def _switch_once_with_state(
                         size=profile.polaroid_size,
                         span=profile.polaroid_span,
                         tilt=profile.polaroid_tilt,
+                        background=profile.polaroid_background,
                         captions=profile.polaroid_captions,
                         rng=rng,
                     )
@@ -2140,6 +2141,7 @@ def _compose_recorded_images(
                 size=profile.polaroid_size,
                 span=profile.polaroid_span,
                 tilt=profile.polaroid_tilt,
+                background=profile.polaroid_background,
                 captions=profile.polaroid_captions,
                 rng=None,
             )

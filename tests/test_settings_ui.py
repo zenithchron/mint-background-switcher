@@ -260,6 +260,7 @@ def test_profile_context_stays_visible_on_every_settings_page(monkeypatch, tmp_p
                         app.polaroid_span_checkbutton,
                         app.polaroid_tilt_checkbutton,
                         app.polaroid_captions_checkbutton,
+                        app.polaroid_background_menu,
                     )
                 )
             elif layout == "per-monitor":
@@ -482,6 +483,7 @@ def test_profile_context_stays_visible_on_every_settings_page(monkeypatch, tmp_p
                             app.polaroid_span_checkbutton,
                             app.polaroid_tilt_checkbutton,
                             app.polaroid_captions_checkbutton,
+                            app.polaroid_background_menu,
                         )
                     )
                 elif layout == "per-monitor":
@@ -2234,7 +2236,13 @@ def test_settings_mode_menu_exposes_polaroid_and_applies_selection(monkeypatch, 
             profile = config.get_profile("Default")
             saved_modes.append(profile.mode)
             saved_polaroid_options.append(
-                (profile.polaroid_count, profile.polaroid_size, profile.polaroid_span, profile.polaroid_tilt)
+                (
+                    profile.polaroid_count,
+                    profile.polaroid_size,
+                    profile.polaroid_span,
+                    profile.polaroid_tilt,
+                    profile.polaroid_background,
+                )
             )
 
         monkeypatch.setattr(settings_ui, "save_config", capture_config)
@@ -2297,6 +2305,42 @@ def test_settings_mode_menu_exposes_polaroid_and_applies_selection(monkeypatch, 
             app.polaroid_tilt_checkbutton.winfo_rooty() + app.polaroid_tilt_checkbutton.winfo_height()
             <= app.polaroid_options.winfo_rooty() + app.polaroid_options.winfo_height()
         )
+        background_menu = app.nametowidget(app.polaroid_background_menu["menu"])
+        background_labels = [
+            background_menu.entrycget(index, "label")
+            for index in range(background_menu.index("end") + 1)
+        ]
+        assert background_labels == [
+            "dark",
+            "corkboard",
+            "felt",
+            "linen",
+            "kraft paper",
+            "watercolor paper",
+            "slate",
+            "plaster",
+            "concrete",
+            "brushed metal",
+            "sandstone",
+            "terrazzo",
+        ]
+        assert app.polaroid_background_menu.winfo_ismapped()
+        assert app.polaroid_background_help.winfo_ismapped()
+        assert app.polaroid_background_help.cget("text") == (
+            "Textured backgrounds are generated locally—no photographic texture or download."
+        )
+        assert app.polaroid_background_var.get() == "dark"
+        app.polaroid_background_var.set("watercolor paper")
+        app.update_idletasks()
+        options_right = app.polaroid_options.winfo_rootx() + app.polaroid_options.winfo_width()
+        options_bottom = app.polaroid_options.winfo_rooty() + app.polaroid_options.winfo_height()
+        for widget in (
+            app.polaroid_background_menu,
+            app.polaroid_background_help,
+        ):
+            assert widget.winfo_rootx() + widget.winfo_width() <= options_right
+            assert widget.winfo_rooty() + widget.winfo_height() <= options_bottom
+        app.polaroid_background_var.set("dark")
         scale_style = app.polaroid_size_scale.cget("style")
         assert int(float(settings_ui.ttk.Style(app).lookup(scale_style, "sliderlength"))) >= 32
         app.notebook.select(app.sources_tab)
@@ -2310,12 +2354,13 @@ def test_settings_mode_menu_exposes_polaroid_and_applies_selection(monkeypatch, 
         app.polaroid_size_var.set(0.8)
         app.polaroid_span_var.set(True)
         app.polaroid_tilt_var.set(False)
+        app.polaroid_background_var.set("watercolor paper")
         app.update_idletasks()
         assert app.polaroid_count_label.cget("text") == "Polaroid photos across all screens:"
         app._apply_next()
         _pump_until(app, lambda: not app._apply_busy)
         assert saved_modes == ["polaroid"]
-        assert saved_polaroid_options == [(7, 0.8, True, False)]
+        assert saved_polaroid_options == [(7, 0.8, True, False, "watercolor paper")]
         assert applied_profiles == ["Default"]
         assert messages and messages[-1][0] == "Applied"
 
@@ -2334,7 +2379,10 @@ def test_settings_mode_menu_exposes_polaroid_and_applies_selection(monkeypatch, 
         app._apply_next()
         _pump_until(app, lambda: not app._apply_busy)
         assert saved_modes == ["polaroid", "polaroid"]
-        assert saved_polaroid_options == [(7, 0.8, True, False), (7, 0.8, True, False)]
+        assert saved_polaroid_options == [
+            (7, 0.8, True, False, "watercolor paper"),
+            (7, 0.8, True, False, "watercolor paper"),
+        ]
         assert messages[-1][0] == "Safe black fallback"
         assert "No usable source images" in messages[-1][1]
 
@@ -2347,9 +2395,9 @@ def test_settings_mode_menu_exposes_polaroid_and_applies_selection(monkeypatch, 
         _pump_until(app, lambda: not app._apply_busy)
         assert saved_modes == ["polaroid", "polaroid", "polaroid"]
         assert saved_polaroid_options == [
-            (7, 0.8, True, False),
-            (7, 0.8, True, False),
-            (7, 0.8, True, False),
+            (7, 0.8, True, False, "watercolor paper"),
+            (7, 0.8, True, False, "watercolor paper"),
+            (7, 0.8, True, False, "watercolor paper"),
         ]
         assert errors == [("Apply failed", "polaroid preview failed")]
     finally:

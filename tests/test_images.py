@@ -1856,6 +1856,89 @@ def test_polaroid_size_setting_measurably_changes_print_size(tmp_path: Path):
         assert large_print_pixels > small_print_pixels * 2
 
 
+@pytest.mark.parametrize("background", POSTCARD_BACKGROUND_CHOICES)
+def test_polaroid_background_matches_postcard_background_byte_for_byte(background: str, tmp_path: Path):
+    monitors = [Monitor("A", 120, 80, 0, 0)]
+    polaroid = compose_polaroid(monitors, {"A": []}, tmp_path / "polaroid.png", background=background)
+    postcard = compose_postcard(monitors, {"A": []}, tmp_path / "postcard.png", background=background)
+
+    assert Path(polaroid).read_bytes() == Path(postcard).read_bytes()
+
+
+@pytest.mark.parametrize("background", TEXTURED_BACKGROUNDS)
+@pytest.mark.parametrize("span", [False, True])
+@pytest.mark.parametrize("tilt", [False, True])
+def test_polaroid_textures_do_not_consume_photo_rng_or_change_geometry(
+    monkeypatch,
+    tmp_path: Path,
+    background: str,
+    span: bool,
+    tilt: bool,
+):
+    colors = {"a": (244, 21, 37, 255), "b": (18, 67, 241, 255)}
+
+    def fake_polaroid_tile(image_path, _cell_size, _angle, *, bar_color, caption):
+        assert bar_color == "black"
+        assert caption is False
+        return Image.new("RGBA", (23, 17), colors[image_path])
+
+    monkeypatch.setattr(images_module, "_polaroid_tile", fake_polaroid_tile)
+    monitors = [Monitor("A", 120, 80, 0, 0), Monitor("B", 100, 80, 120, 0)]
+    image_map = {"A": ["a", "b"], "B": ["a", "b"]}
+
+    dark_rng = random.Random(47)
+    dark_path = compose_polaroid(
+        monitors,
+        image_map,
+        tmp_path / f"dark-geometry-{span}.png",
+        background="dark",
+        span=span,
+        tilt=tilt,
+        rng=dark_rng,
+    )
+    textured_rng = random.Random(47)
+    textured_path = compose_polaroid(
+        monitors,
+        image_map,
+        tmp_path / f"{background}-geometry-{span}.png",
+        background=background,
+        span=span,
+        tilt=tilt,
+        rng=textured_rng,
+    )
+
+    assert textured_rng.getstate() == dark_rng.getstate()
+    with Image.open(dark_path) as dark, Image.open(textured_path) as textured:
+        for color in colors.values():
+            rgb = color[:3]
+            dark_mask = {
+                (x, y)
+                for y in range(dark.height)
+                for x in range(dark.width)
+                if dark.getpixel((x, y)) == rgb
+            }
+            textured_mask = {
+                (x, y)
+                for y in range(textured.height)
+                for x in range(textured.width)
+                if textured.getpixel((x, y)) == rgb
+            }
+            assert textured_mask == dark_mask
+
+
+def test_polaroid_rejects_unknown_background(tmp_path: Path):
+    output = tmp_path / "unknown-background.png"
+    output.write_bytes(b"existing output")
+    with pytest.raises(ValueError, match="Unsupported Polaroid background"):
+        compose_polaroid(
+            [Monitor("A", 120, 80, 0, 0)],
+            {"A": []},
+            output,
+            background="not-a-style",
+        )
+    assert output.read_bytes() == b"existing output"
+
+
 def test_compose_per_monitor_and_black(tmp_path: Path):
     red = tmp_path / "red.png"
     blue = tmp_path / "blue.png"

@@ -651,6 +651,7 @@ class SettingsApp(tk.Tk):
         "polaroid_span_var",
         "polaroid_tilt_var",
         "polaroid_captions_var",
+        "polaroid_background_var",
         "collage_count_var",
         "overlay_title_var",
         "overlay_artist_var",
@@ -725,6 +726,7 @@ class SettingsApp(tk.Tk):
         self.collage_count_var = tk.IntVar(value=DEFAULT_COLLAGE_COUNT)
         self.polaroid_tilt_var = tk.BooleanVar(value=True)
         self.polaroid_captions_var = tk.BooleanVar(value=False)
+        self.polaroid_background_var = tk.StringVar(value=POSTCARD_BACKGROUND_CHOICES[0])
         self.monitor_folder_var = tk.StringVar()
         self.update_status_var = tk.StringVar()
         first_collection = public_collections.PUBLIC_COLLECTIONS[0]
@@ -1286,6 +1288,21 @@ class SettingsApp(tk.Tk):
             variable=self.polaroid_captions_var,
         )
         self.polaroid_captions_checkbutton.pack(side=tk.LEFT, padx=(24, 0))
+        ttk.Label(polaroid_style_options, text="Background:").pack(side=tk.LEFT, padx=(24, 5))
+        self.polaroid_background_menu = ttk.OptionMenu(
+            polaroid_style_options,
+            self.polaroid_background_var,
+            POSTCARD_BACKGROUND_CHOICES[0],
+            *POSTCARD_BACKGROUND_CHOICES,
+        )
+        self.polaroid_background_menu.pack(side=tk.LEFT)
+        self.polaroid_background_help = ttk.Label(
+            self.polaroid_options,
+            text="Textured backgrounds are generated locally—no photographic texture or download.",
+            justify=tk.LEFT,
+            wraplength=820,
+        )
+        self.polaroid_background_help.pack(anchor="w", pady=(6, 0))
 
         collage_panel = self.layout_panels["collage"]
         self.collage_options = ttk.LabelFrame(collage_panel, text="Collage options", padding=10)
@@ -2168,6 +2185,7 @@ class SettingsApp(tk.Tk):
         self.polaroid_span_var.set(profile.polaroid_span)
         self.polaroid_tilt_var.set(profile.polaroid_tilt)
         self.polaroid_captions_var.set(profile.polaroid_captions)
+        self.polaroid_background_var.set(profile.polaroid_background)
         self.collage_count_var.set(profile.collage_count)
         self._shared_sources_display = [str(p) for p in profile.shared_folders]
         self._disabled_sources_display = self._disabled_source_keys(profile)
@@ -2747,6 +2765,14 @@ class SettingsApp(tk.Tk):
         polaroid_tilt = bool(tilt_var.get()) if tilt_var is not None else True
         polaroid_captions_var = vars(self).get("polaroid_captions_var")
         polaroid_captions = bool(polaroid_captions_var.get()) if polaroid_captions_var is not None else False
+        polaroid_background_var = vars(self).get("polaroid_background_var")
+        polaroid_background = (
+            str(polaroid_background_var.get()).strip().lower()
+            if polaroid_background_var is not None
+            else POSTCARD_BACKGROUND_CHOICES[0]
+        )
+        if polaroid_background not in POSTCARD_BACKGROUND_CHOICES:
+            polaroid_background = POSTCARD_BACKGROUND_CHOICES[0]
         collage_count_var = vars(self).get("collage_count_var")
         collage_count = DEFAULT_COLLAGE_COUNT
         if collage_count_var is not None:
@@ -2891,6 +2917,7 @@ class SettingsApp(tk.Tk):
             polaroid_size=polaroid_size,
             polaroid_span=polaroid_span,
             polaroid_tilt=polaroid_tilt,
+            polaroid_background=polaroid_background,
             collage_count=collage_count,
             startup_delay_minutes=startup_delay_minutes,
             fade_transition_seconds=fade_transition_seconds,

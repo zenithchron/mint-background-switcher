@@ -1733,17 +1733,24 @@ def compose_polaroid(
     size: float = 0.5,
     span: bool = False,
     tilt: bool = True,
+    background: str = "dark",
     captions: bool = False,
     rng: random.Random | None = None,
 ) -> Path:
     """Compose random framed Polaroid prints per monitor or across the virtual desktop."""
+
+    try:
+        background_color = POSTCARD_BACKGROUND_COLORS[background]
+    except KeyError as exc:
+        raise ValueError(f"Unsupported Polaroid background: {background}") from exc
 
     return _compose_scattered_photos(
         monitors,
         images_by_monitor,
         output_path,
         framed=True,
-        background_color=POLAROID_BACKGROUND_COLOR,
+        background_color=background_color,
+        surface_style=None if background == "dark" else background,
         bar_color=bar_color,
         size=size,
         span=span,

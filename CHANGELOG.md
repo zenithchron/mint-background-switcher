@@ -4,6 +4,19 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.47] - 2026-12-02
+
+### Added
+
+- **Polaroid background selection** (JBS backdrop-controls parity, completing the pile's remaining "backdrop controls" item in the roadmap):
+  - **Settings → Layout & Appearance → Polaroid** gains a **Background** menu next to the existing Polaroid options, offering the same twelve backgrounds Postcard has had since `0.1.33`: **dark** (the previous fixed look, still the default) plus the locally generated textured surfaces **corkboard, felt, linen, kraft paper, watercolor paper, slate, plaster, concrete, brushed metal, sandstone, and terrazzo**. Textured backgrounds are generated procedurally at render time — no photographic texture, no download — and each switch renders a fresh texture for the current monitor layout.
+  - The choice is stored per profile with the rest of the Polaroid options (pending until **Save Profile** / **Save & Apply Now**, shown in the profile's Unsaved marker), survives profile switching and restarts, and is used by every Polaroid path: scheduled switching, manual Next, topology-change redraws, and dry-run previews. Legacy profiles without the field keep the classic dark background.
+  - The fixed 944×668 minimum settings layout is verified under both ttk themes: the new menu and its one-line note fit the Polaroid section without pushing any control outside the window.
+
+### Changed
+
+- Bumped the package version to `0.2.47`.
+
 ## [0.2.46] - 2026-12-01
 
 ### Fixed

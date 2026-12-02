@@ -21,7 +21,7 @@ Mint Background Switcher is a Linux Mint/Cinnamon wallpaper switcher for multi-m
 - **Safe profile editing**: an **Unsaved** indicator on the Profile strip, a **Revert** button that restores the last saved values without writing, save / discard / cancel prompts when switching profiles or closing Settings, and an emergency Black Screen that applies from the saved settings without persisting unrelated pending edits.
 - Settings with a persistent Profile, Layout, and Save Profile strip above nine task-based pages: Sources, Layout & Appearance, Overlays, Rotation & Shortcuts, Conditions, Never Show Again, Public Collections, Storage, and Updates & About.
 - Configurable Postcard layouts with 1–100 bare native-aspect photos, a Small-to-Large size slider, randomized placement/stacking, optional random tilt, optional photo captions, twelve selectable solid or procedurally textured backgrounds, and optional virtual-desktop spanning.
-- Configurable Polaroid layouts with 1–100 native-aspect prints, a larger Small-to-Large size slider, randomized placement/stacking, optional random tilt, optional photo captions, and optional virtual-desktop spanning that permits monitor-boundary crossing and edge clipping.
+- Configurable Polaroid layouts with 1–100 native-aspect prints, a larger Small-to-Large size slider, randomized placement/stacking, optional random tilt, optional photo captions, twelve selectable solid or locally generated textured backgrounds, and optional virtual-desktop spanning that permits monitor-boundary crossing and edge clipping.
 - Selectable, validated working-file storage for generated wallpapers and the image-library index.
 - Full **settings import / export** under **Settings → Storage → Import / Export / Reset** (and via the `export` / `import` / `reset-defaults` CLI commands): export every profile, folder, and per-profile option to a JSON file, restore a previous export with a single confirmed step, or reset everything to the factory default profile — the working-folder setting is kept; invalid import files are rejected without touching the current settings.
 - Cached SQLite discovery and database-backed no-repeat rotation for very large local libraries.
@@ -55,6 +55,10 @@ Mint Background Switcher is a Linux Mint/Cinnamon wallpaper switcher for multi-m
 The Settings redesign is being delivered in independently verified increments. See the [product roadmap](ROADMAP.md) and [Settings UI redesign plan](docs/plans/settings-ui-redesign.md) for the implemented and planned work.
 
 ## Change log
+
+### 0.2.47 - 2026-12-02
+
+**Polaroid background selection** (JBS backdrop-controls parity): **Settings → Layout & Appearance → Polaroid** gains a **Background** menu with the same twelve backgrounds Postcard offers — **dark** (the previous fixed look, still the default) plus **corkboard, felt, linen, kraft paper, watercolor paper, slate, plaster, concrete, brushed metal, sandstone, and terrazzo**. Textured backgrounds are generated locally at render time — no photographic texture or download. The choice is stored per profile with the other Polaroid options and is used by every Polaroid path (scheduled switching, manual Next, topology-change redraws, dry-run previews); legacy profiles keep the classic dark background.
 
 ### 0.2.43 - 2026-11-30
 
@@ -711,7 +715,7 @@ Each profile has a mode:
 - `montage`: four images from the shared pool are arranged in a 2x2 grid on each monitor, with every complete image fitted inside its tile instead of cropped.
 - `collage`: 2–40 images from the shared pool (5 by default) are fitted without cropping into a deterministic mosaic independently on each monitor; the default 5 keeps the classic asymmetric layout, 2, 3, 4, and 6 use their hand-tuned layouts, and every larger count uses a deterministic full-row grid, all chosen in Settings.
 - `postcard`: 1–100 bare images from the shared pool are placed at native aspect ratios with randomized positions, overlap, stacking, optional tilt, and optional file-name captions on a dark background. By default the count applies per screen and each photo stays fully visible on its screen; optional Postcard Span makes the count desktop-wide and allows photos to cross screen boundaries or be clipped at the virtual desktop edge.
-- `polaroid`: 1–100 images from the shared pool are placed at native aspect ratios inside bottom-heavy white print frames with random placement, stacking, optional tilt, and optional file-name captions on the frame border. By default the count applies per screen and each print stays fully visible on its screen; optional Polaroid Span makes the count desktop-wide and allows prints to cross screen boundaries or be clipped at the virtual desktop edge.
+- `polaroid`: 1–100 images from the shared pool are placed at native aspect ratios inside bottom-heavy white print frames with random placement, stacking, optional tilt, and optional file-name captions on the frame border, over the profile's chosen background (dark by default, or one of the same twelve locally generated textured surfaces as Postcard). By default the count applies per screen and each print stays fully visible on its screen; optional Polaroid Span makes the count desktop-wide and allows prints to cross screen boundaries or be clipped at the virtual desktop edge.
 - `per-monitor`: each monitor uses its own folder list. If a monitor has no explicit folders, it falls back to the shared folders.
 - `span`: one image is fit with configured letterbox bars across the full virtual desktop canvas.
 

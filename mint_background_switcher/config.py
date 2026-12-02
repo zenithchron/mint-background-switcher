@@ -596,6 +596,11 @@ class Profile:
     # last so the legacy positional-argument order stays stable (see
     # tests/test_config.py::test_postcard_background_preserves_legacy_profile_positional_arguments).
     disabled_sources: list[str] = field(default_factory=list)
+    # Polaroid print backdrop — the same twelve choices as the Postcard
+    # background (JBS backdrop-controls parity). Appended last so the legacy
+    # positional-argument order stays stable (see
+    # tests/test_config.py::test_postcard_background_preserves_legacy_profile_positional_arguments).
+    polaroid_background: str = "dark"
 
     @classmethod
     def from_dict(cls, name: str, data: dict[str, Any]) -> "Profile":
@@ -614,6 +619,9 @@ class Profile:
         postcard_background = str(data.get("postcard_background", "dark")).strip().lower()
         if postcard_background not in VALID_POSTCARD_BACKGROUNDS:
             postcard_background = "dark"
+        polaroid_background = str(data.get("polaroid_background", "dark")).strip().lower()
+        if polaroid_background not in VALID_POSTCARD_BACKGROUNDS:
+            polaroid_background = "dark"
         return cls(
             name=name,
             interval_minutes=_coerce_interval(data.get("interval_minutes", 10.0)),
@@ -681,6 +689,7 @@ class Profile:
             polaroid_size=_coerce_photo_size(data.get("polaroid_size", 0.5)),
             polaroid_span=_coerce_bool(data.get("polaroid_span", False)),
             polaroid_tilt=_coerce_bool(data.get("polaroid_tilt", True), default=True),
+            polaroid_background=polaroid_background,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -742,6 +751,7 @@ class Profile:
             "polaroid_size": self.polaroid_size,
             "polaroid_span": self.polaroid_span,
             "polaroid_tilt": self.polaroid_tilt,
+            "polaroid_background": self.polaroid_background,
         }
 
     def folders_for_monitor(self, monitor_name: str) -> list[str]:
