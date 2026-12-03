@@ -160,3 +160,35 @@ def test_safe_start_failed_readiness_exits_without_loop(monkeypatch, tmp_path: P
     assert rc == 1
     assert loop_calls == []
     assert locked_read_json(startup_guard_file())["phase"] == "failed"
+
+
+def test_safe_start_refuses_when_a_tray_is_already_running(monkeypatch, tmp_path):
+    """A running tray (which writes no guard) must stop a second rotator from starting."""
+    _ready_environment(monkeypatch, tmp_path)
+    monkeypatch.setattr(startup, "find_background_pids", lambda *a, **k: [987654])
+    loop_calls = []
+
+    rc = startup.safe_start(
+        delay_seconds=0,
+        readiness_timeout_seconds=0,
+        sleep=lambda _seconds: None,
+        loop=lambda *args, **kwargs: loop_calls.append((args, kwargs)),
+    )
+
+    assert rc == 0
+    assert loop_calls == []
+    assert (
+        "an MBS background process (tray or safe-start) is already running"
+        in startup_log_file().read_text(encoding="utf-8")
+    )
+
+
+def test_clear_guard_removes_guard_file_and_tolerates_missing(monkeypatch, tmp_path):
+    _ready_environment(monkeypatch, tmp_path)
+    guard = startup_guard_file()
+    assert not guard.exists()
+    startup.clear_guard()  # must not raise when the file is absent
+    guard.parent.mkdir(parents=True, exist_ok=True)
+    guard.write_text("{}", encoding="utf-8")
+    startup.clear_guard()
+    assert not guard.exists()

@@ -185,3 +185,115 @@ def test_open_cached_pictures_launches_independent_process(monkeypatch):
             {"close_fds": True, "start_new_session": True},
         )
     ]
+
+
+def _spawn_mbs_background(tmp_path, command):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(tmp_path) / "fakebin"
+    root.mkdir(exist_ok=True)
+    script = root / "mint-background-switcher"
+    script.write_text("import time\ntime.sleep(300)\n", encoding="utf-8")
+    return subprocess.Popen([sys.executable, str(script), command])
+
+
+def test_restart_background_stops_running_background_and_clears_guard(monkeypatch, tmp_path):
+    import json
+    import os
+    import time
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    from mint_background_switcher.paths import startup_guard_file
+    from mint_background_switcher.tray import restart_background
+
+    guard = startup_guard_file()
+    guard.parent.mkdir(parents=True, exist_ok=True)
+    guard.write_text(
+        json.dumps({"phase": "starting", "pid": os.getpid(), "boot_id": "x"}),
+        encoding="utf-8",
+    )
+    proc = _spawn_mbs_background(tmp_path, "safe-start")
+    try:
+        signaled, hard = restart_background()
+        assert proc.pid in signaled
+        assert hard == []
+        assert not guard.exists()
+        deadline = time.monotonic() + 5
+        while proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert proc.poll() is not None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+def test_restart_background_with_nothing_running_only_clears_guard(monkeypatch, tmp_path):
+    import json
+    import os
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    from mint_background_switcher.paths import startup_guard_file
+    from mint_background_switcher.tray import restart_background
+
+    guard = startup_guard_file()
+    guard.parent.mkdir(parents=True, exist_ok=True)
+    guard.write_text(json.dumps({"phase": "starting", "pid": os.getpid()}), encoding="utf-8")
+    signaled, hard = restart_background()
+    assert signaled == []
+    assert hard == []
+    assert not guard.exists()
+
+
+def test_tray_main_restart_stops_processes_before_running(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    from mint_background_switcher import tray as tray_module
+    from mint_background_switcher.tray import main
+
+    seen = {}
+
+    class _FakeTrayApp:
+        def run(self):
+            seen["ran"] = True
+
+    monkeypatch.setattr(tray_module, "TrayApp", _FakeTrayApp)
+    proc = _spawn_mbs_background(tmp_path, "tray")
+    try:
+        main(restart=True)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert seen.get("ran") is True
+    assert f"Stopped MBS process(es) {proc.pid}" in capsys.readouterr().out
+
+
+def test_tray_main_without_restart_does_not_scan_processes(monkeypatch, tmp_path, capsys):
+    from mint_background_switcher import tray as tray_module
+    from mint_background_switcher.tray import main
+
+    seen = {}
+    restart_calls = []
+
+    class _FakeTrayApp:
+        def run(self):
+            seen["ran"] = True
+
+    monkeypatch.setattr(tray_module, "TrayApp", _FakeTrayApp)
+    monkeypatch.setattr(tray_module, "restart_background", lambda *a, **k: restart_calls.append(a))
+    main(restart=False)
+    assert seen.get("ran") is True
+    assert restart_calls == []
+    assert capsys.readouterr().out == ""
+
+
+def test_cli_tray_subcommand_accepts_restart_flag():
+    from mint_background_switcher import cli
+
+    args = cli.build_parser().parse_args(["tray", "--restart"])
+    assert args.command == "tray"
+    assert args.restart is True
+    args = cli.build_parser().parse_args(["tray"])
+    assert args.restart is False

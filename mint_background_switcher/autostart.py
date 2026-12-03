@@ -90,14 +90,14 @@ def disable_autostart(*, remove_all: bool = True) -> list[Path]:
 def ensure_application_entry(command: Sequence[str] | str | None = None) -> Path:
     """Write or refresh the application-menu entry that starts MBS.
 
-    MBS is otherwise tray + autostart only: once the safe-start guard has
-    disabled autostart after a failed startup, the app has no menu presence
-    at all and users who do not use a terminal cannot bring it back. The
-    entry runs the same guarded safe-start command as autostart; safe-start
-    is idempotent (it exits when a background loop is already running on
-    this boot), so clicking the entry is a safe "start or restart MBS".
-    Every managed install rewrites the entry, so ``Exec`` always matches
-    the current managed launcher.
+    MBS is otherwise autostart only: once the safe-start guard has disabled
+    autostart after a failed startup, the app has no menu presence at all and
+    users who do not use a terminal cannot bring it back. The entry runs
+    ``tray --restart``: a self-healing "start or restart" that stops any
+    running background process (safe-start or tray, including hung ones)
+    before launching a fresh tray with its icon. Every managed install
+    rewrites the entry, so ``Exec`` always matches the current managed
+    launcher.
     """
     if command is None:
         exec_line = desktop_exec_line(safe_start_command())

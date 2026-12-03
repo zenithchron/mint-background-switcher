@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 
-from .autostart import disable_autostart, enable_autostart
+from .autostart import disable_autostart, enable_autostart, tray_command
 from .config import load_config, save_config
 from .hotkeys import source_wrapper_argv
 from .service import SwitchCancelled, black_screen, pause, previous_wallpaper, redraw_current, shuffle_monitor_assignments, switch_once
@@ -267,8 +267,8 @@ class TrayApp:
         item_settings.connect("activate", self._settings)
         menu.append(item_settings)
 
-        item_autostart = Gtk.MenuItem(label="Enable Safe Start at Login")
-        item_autostart.connect("activate", lambda *_: enable_autostart())
+        item_autostart = Gtk.MenuItem(label="Enable Start at Login")
+        item_autostart.connect("activate", lambda *_: enable_autostart(tray_command()))
         menu.append(item_autostart)
 
         item_autostart_off = Gtk.MenuItem(label="Disable Start at Login")
@@ -388,5 +388,29 @@ class TrayApp:
         self.Gtk.main()
 
 
-def main() -> None:
+def restart_background(*, proc_root: str = "/proc") -> tuple[list[int], list[int]]:
+    """Self-healing restart: stop live MBS background processes, then clear the guard.
+
+    Used by the application-menu entry (``tray --restart``): whether the app
+    is already running or a previous process is hung, the result is one fresh
+    tray.  The guard file is removed because a killed safe-start would
+    otherwise leave a stale ``starting`` phase that the next safe-start would
+    read as a failed startup and act on (disabling autostart).
+
+    Returns ``(signaled, killed_hard)`` from the termination step.
+    """
+    from .processes import find_background_pids, terminate_background_pids
+    from .startup import clear_guard
+
+    signaled, hard = terminate_background_pids(find_background_pids(proc_root=proc_root))
+    clear_guard()
+    return signaled, hard
+
+
+def main(*, restart: bool = False) -> None:
+    if restart:
+        signaled, hard = restart_background()
+        if signaled:
+            detail = f"(forced kill after timeout: {', '.join(map(str, hard))})" if hard else ""
+            print(f"Stopped MBS process(es) {', '.join(map(str, signaled))} {detail} before starting the tray".strip())
     TrayApp().run()

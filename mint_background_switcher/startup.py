@@ -23,6 +23,7 @@ from .config import load_config
 from .desktop import detect_desktop
 from .monitor import detect_monitors
 from .paths import startup_guard_file, startup_log_file, xdg_cache_dir, xdg_config_dir
+from .processes import find_background_pids
 from .service import run_loop
 from .storage import locked_read_json, locked_write_json
 
@@ -102,6 +103,20 @@ def _write_guard(phase: str, detail: str = "") -> None:
     path = startup_guard_file()
     xdg_config_dir().mkdir(parents=True, exist_ok=True)
     locked_write_json(path, data)
+
+
+def clear_guard() -> None:
+    """Remove the guard file: a fresh start has nothing to remember.
+
+    Called by the self-healing restart path (``tray --restart``) after it has
+    killed background processes: a killed safe-start would otherwise leave a
+    stale ``starting`` phase that the next safe-start would read as a failed
+    startup and act on (disabling autostart).
+    """
+    try:
+        startup_guard_file().unlink()
+    except FileNotFoundError:
+        pass
 
 
 def _previous_start_is_active(guard: dict) -> bool:
@@ -244,6 +259,9 @@ def safe_start(
         return 0
     if _loop_already_running(guard):
         append_startup_log("a background loop is already running; not starting a second one")
+        return 0
+    if find_background_pids():
+        append_startup_log("an MBS background process (tray or safe-start) is already running; not starting a second one")
         return 0
     if _previous_start_incomplete(guard):
         removed = disable_autostart()

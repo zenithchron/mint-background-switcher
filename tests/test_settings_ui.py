@@ -6572,3 +6572,33 @@ def test_shuffle_monitor_assignments_pending_reports_no_change(monkeypatch):
 
     assert dummy.status_var.get() == "This shuffle matches the current assignments, so nothing was changed."
     assert dummy.monitor_folders_data == {"DP-1": ["/same"], "HDMI-1": ["/same"]}
+
+
+def test_settings_start_at_login_toggle_writes_and_removes_tray_entry(monkeypatch, tmp_path):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    app = settings_ui.SettingsApp()
+    try:
+        entry = Path(os.environ["XDG_CONFIG_HOME"]) / "autostart" / "mint-background-switcher.desktop"
+        assert not app.autostart_checkbutton is None
+        assert not app.autostart_var.get()
+        assert not entry.exists()
+
+        app.autostart_var.set(True)
+        app._toggle_autostart()
+        assert entry.exists()
+        exec_line = next(
+            line for line in entry.read_text(encoding="utf-8").splitlines() if line.startswith("Exec=")
+        )
+        assert exec_line.endswith("tray")
+        assert "safe-start" not in exec_line
+        assert "Start at login enabled" in app.status_var.get()
+
+        app.autostart_var.set(False)
+        app._toggle_autostart()
+        assert not entry.exists()
+        assert "Start at login disabled" in app.status_var.get()
+    finally:
+        app.destroy()

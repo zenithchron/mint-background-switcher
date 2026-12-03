@@ -161,7 +161,15 @@ def build_parser() -> argparse.ArgumentParser:
     safe.add_argument("--ready-timeout-seconds", type=float, default=None, help="Maximum time to wait for Cinnamon readiness")
 
     sub.add_parser("settings", help="Open settings editor")
-    sub.add_parser("tray", help="Run optional tray icon manually")
+    tray_p = sub.add_parser(
+        "tray",
+        help="Run the tray icon (the application menu entry); --restart stops a running or hung background process first",
+    )
+    tray_p.add_argument(
+        "--restart",
+        action="store_true",
+        help="Stop any running MBS background process (safe-start or tray, including hung ones) before starting the tray",
+    )
 
     autostart = sub.add_parser("autostart", help="Enable/disable safe start at login")
     autostart.add_argument("--enable", action="store_true")
@@ -429,7 +437,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "tray":
         from .tray import main as tray_main
-        tray_main()
+        tray_main(restart=args.restart)
         return 0
     if args.command == "autostart":
         if args.enable == args.disable:

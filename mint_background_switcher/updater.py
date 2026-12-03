@@ -756,7 +756,7 @@ def _activate_record(
         except Exception as exc:
             warnings.append(f"Updated the application, but could not rebind the {spec.display_name} hotkey: {exc}")
     try:
-        ensure_application_entry([str(launcher), "safe-start"])
+        ensure_application_entry([str(launcher), "tray", "--restart"])
     except Exception as exc:
         warnings.append(f"Updated the application, but could not refresh the application menu entry: {exc}")
     return launcher, tuple(warnings)

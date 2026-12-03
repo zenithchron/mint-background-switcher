@@ -341,7 +341,7 @@ def test_install_release_atomically_manages_launcher_and_preserves_tray_autostar
     menu_entry = Path(os.environ["XDG_DATA_HOME"]) / "applications" / "mint-background-switcher.desktop"
     menu_text = menu_entry.read_text(encoding="utf-8")
     assert "Type=Application" in menu_text
-    assert f"Exec={updater.managed_launcher()} safe-start" in menu_text
+    assert f"Exec={updater.managed_launcher()} tray --restart" in menu_text
     assert "Icon=preferences-desktop-wallpaper" in menu_text
     assert sentinel.read_text(encoding="utf-8") == '{"keep": true}\n'
     receipt = json.loads((result.record.path / updater.RECEIPT_NAME).read_text(encoding="utf-8"))

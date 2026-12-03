@@ -4,6 +4,19 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.50] - 2026-12-03
+
+### Added
+
+- **The application menu entry is now a self-healing "start or restart with tray icon".** The Cinnamon menu entry (and `mint-background-switcher tray --restart`) stops any running MBS background process — the safe-start rotation loop or an existing tray, including a hung process that no longer responds (SIGTERM, then SIGKILL after 5 seconds) — clears the stale startup guard, and then launches a fresh tray. Clicking the entry can no longer leave two rotators running, and a wedged app recovers with one click.
+- **Settings → Application updates & about gains a "Start at login" toggle.** The toggle is a machine-level switch (applied immediately, not profile-scoped): enabling it writes the autostart entry that launches the tray (icon + rotation) after login, disabling removes it. The previous failure mode — autostart silently disabled after a failed startup with no GUI way back — is closed: the toggle reflects the state on disk and re-enables at any time.
+
+### Changed
+
+- `safe-start` now refuses to start when any MBS background process (tray or safe-start) is already running, not only when the guard records a live loop — a manual `safe-start` can no longer double-rotate beside a running tray.
+- The tray menu's "Enable Safe Start at Login" item is now "Enable Start at Login" and enables the same tray-mode entry as the Settings toggle.
+- Bumped the package version to `0.2.50`.
+
 ## [0.2.49] - 2026-12-03
 
 ### Added

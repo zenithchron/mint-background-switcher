@@ -20,6 +20,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Any, Callable
 
 from . import APP_NAME, __version__, config_io, public_collections, updater
+from .autostart import disable_autostart, enable_autostart, tray_command
 from .config import (
     BAR_COLOR_CHOICES,
     COLLAGE_COUNT_MAX,
@@ -2083,6 +2084,20 @@ class SettingsApp(tk.Tk):
         self.rollback_button = ttk.Button(maintenance, text="Roll Back...", command=self._rollback_update)
         self.rollback_button.pack(side=tk.LEFT, padx=3)
         ttk.Label(maintenance, textvariable=self.update_status_var).pack(side=tk.LEFT, padx=(8, 3))
+        startup_frame = ttk.LabelFrame(self.about_tab, text="Startup", padding=(10, 6))
+        startup_frame.pack(fill=tk.X, pady=(8, 0))
+        self.autostart_var = tk.BooleanVar()
+        try:
+            self.autostart_var.set(updater.read_autostart_preference().enabled)
+        except Exception:
+            self.autostart_var.set(False)
+        self.autostart_checkbutton = ttk.Checkbutton(
+            startup_frame,
+            text="Start at login (tray icon + rotation)",
+            variable=self.autostart_var,
+            command=self._toggle_autostart,
+        )
+        self.autostart_checkbutton.pack(side=tk.LEFT, padx=(3, 6))
 
         # Non-modal status line (roadmap increment 6): routine results and
         # guidance prompts report here instead of modal popups, so everyday
@@ -4686,6 +4701,27 @@ class SettingsApp(tk.Tk):
         if self._optional_attr("_update_busy", False):
             available = False
         self.rollback_button.state(["!disabled"] if available else ["disabled"])
+
+    def _toggle_autostart(self) -> None:
+        """Start at login is a machine-level switch (not profile-scoped): apply it at once.
+
+        Enabling writes the same tray-mode autostart entry the updater
+        preserves across updates; disabling removes it. On failure the
+        checkbox reverts so the UI never disagrees with disk.
+        """
+        try:
+            if self.autostart_var.get():
+                path = enable_autostart(tray_command())
+                self.status_var.set(f"Start at login enabled ({path.name}); it starts with the tray icon.")
+            else:
+                removed = disable_autostart()
+                if removed:
+                    self.status_var.set(f"Start at login disabled ({len(removed)} entry removed).")
+                else:
+                    self.status_var.set("Start at login disabled.")
+        except Exception as exc:
+            self.autostart_var.set(not self.autostart_var.get())
+            self.status_var.set(f"Could not update start at login: {exc}")
 
     def _refresh_update_status(self) -> None:
         try:
