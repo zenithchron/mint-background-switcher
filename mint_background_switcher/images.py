@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import random
 import tempfile
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 import warnings
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps, ImageStat
@@ -32,6 +32,9 @@ FADE_INTERMEDIATE_FRAMES = 12
 CALENDAR_HIGHLIGHT_COLOR = (64, 120, 216, 255)
 POLAROID_BACKGROUND_COLOR = (39, 44, 52)
 POLAROID_FRAME_COLOR = (248, 246, 238, 255)
+# Random-placement attempts for one Polaroid print before the layout limits
+# (spacing / overlap) fall back to the last random position (fail open).
+PLACEMENT_TRIES = 40
 POSTCARD_BACKGROUND_COLOR = POLAROID_BACKGROUND_COLOR
 POSTCARD_CORKBOARD_COLOR = (174, 126, 78)
 POSTCARD_BACKGROUND_COLORS = {
@@ -1592,6 +1595,88 @@ def _polaroid_tile(
     return rotated
 
 
+def _polaroid_placement_ok(
+    x: int,
+    y: int,
+    card_size: tuple[int, int],
+    placed: list[tuple[int, int, int, int]],
+    *,
+    spacing_px: int,
+    overlap_fraction: float,
+) -> bool:
+    """Return whether a print at ``(x, y)`` respects the layout limits.
+
+    ``placed`` holds the bounding boxes of prints already dropped on the same
+    region as ``(x, y, width, height)`` tuples. A non-overlapping print must
+    keep at least ``spacing_px`` between its edges and every placed print
+    (edge distance measured as the larger of the two axis gaps), and an
+    overlapping print may cover at most ``overlap_fraction`` of either print's
+    area, so a large new print cannot engulf a small placed one.
+    """
+    card_width, card_height = card_size
+    card_area = max(1, card_width * card_height)
+    right = x + card_width
+    bottom = y + card_height
+    for (px, py, pw, ph) in placed:
+        gap_x = max(px - right, x - (px + pw))
+        gap_y = max(py - bottom, y - (py + ph))
+        if gap_x < 0 and gap_y < 0:
+            overlap_width = min(right, px + pw) - max(x, px)
+            overlap_height = min(bottom, py + ph) - max(y, py)
+            if (
+                overlap_width > 0
+                and overlap_height > 0
+                and overlap_width * overlap_height
+                > overlap_fraction * min(card_area, max(1, pw * ph))
+            ):
+                return False
+        elif max(gap_x, gap_y) < spacing_px:
+            return False
+    return True
+
+
+def _find_card_position(
+    sampler: Callable[[tuple[int, int]], tuple[int, int]],
+    card_size: tuple[int, int],
+    placed: list[tuple[int, int, int, int]],
+    *,
+    spacing_px: int,
+    overlap_fraction: float,
+    tries: int = PLACEMENT_TRIES,
+) -> tuple[int, int]:
+    """Pick a random print position that respects the layout limits.
+
+    ``sampler`` is the mode's random-position function; it is retried up to
+    ``tries`` times and its last draw is used when no draw satisfies the
+    limits, so strict limits can never prevent a wallpaper from being
+    composed (fail open, like the rest of the rotation pipeline).
+    """
+    candidate = sampler(card_size)
+    for _ in range(max(1, tries) - 1):
+        if _polaroid_placement_ok(
+            candidate[0],
+            candidate[1],
+            card_size,
+            placed,
+            spacing_px=spacing_px,
+            overlap_fraction=overlap_fraction,
+        ):
+            return candidate
+        candidate = sampler(card_size)
+    if _polaroid_placement_ok(
+        candidate[0],
+        candidate[1],
+        card_size,
+        placed,
+        spacing_px=spacing_px,
+        overlap_fraction=overlap_fraction,
+    ):
+        return candidate
+    # Every draw violated at least one limit: fail open with the last draw so
+    # strict limits can never prevent a wallpaper from being composed.
+    return candidate
+
+
 def _random_card_position(
     panel_size: tuple[int, int],
     card_size: tuple[int, int],
@@ -1635,6 +1720,8 @@ def _compose_scattered_photos(
     span: bool = False,
     tilt: bool = True,
     caption: bool = False,
+    spacing: float = 0.0,
+    overlap: float = 1.0,
     rng: random.Random | None = None,
 ) -> Path:
     """Compose random framed or bare photos per monitor or across the virtual desktop."""
@@ -1644,6 +1731,12 @@ def _compose_scattered_photos(
     rng = rng or random.SystemRandom()
     size = max(0.0, min(1.0, float(size)))
     size_fraction = 0.20 + size * 0.35
+    spacing = max(0.0, min(1.0, float(spacing)))
+    overlap = max(0.0, min(1.0, float(overlap)))
+    # With the historic defaults (spacing 0, overlap 1) every random position
+    # passes the layout check, so keep the original single-draw path intact
+    # and only retry positions when a limit is actually in force.
+    layout_active = spacing > 0.0 or overlap < 1.0
     tile_factory = _polaroid_tile if framed else _postcard_tile
     width, height, min_x, min_y = virtual_canvas(monitors)
     if span:
@@ -1668,6 +1761,17 @@ def _compose_scattered_photos(
         rng.shuffle(card_specs)
         anchors = list(monitors)
         rng.shuffle(anchors)
+        span_spacing_px = round(spacing * min(width, height))
+        placed: list[tuple[int, int, int, int]] = []
+
+        def _span_sampler(card_size, anchor_rect):
+            return _random_spanning_card_position(
+                (width, height),
+                card_size,
+                rng,
+                anchor_rect=anchor_rect,
+            )
+
         for index, (image_path, angle) in enumerate(card_specs):
             if index and index % len(anchors) == 0:
                 rng.shuffle(anchors)
@@ -1680,12 +1784,18 @@ def _compose_scattered_photos(
             )
             anchor = anchors[index % len(anchors)]
             anchor_x, anchor_y = normalized_position(anchor, min_x, min_y)
-            x, y = _random_spanning_card_position(
-                (width, height),
-                card.size,
-                rng,
-                anchor_rect=(anchor_x, anchor_y, anchor.width, anchor.height),
-            )
+            anchor_rect = (anchor_x, anchor_y, anchor.width, anchor.height)
+            if layout_active:
+                x, y = _find_card_position(
+                    lambda card_size, _anchor=anchor_rect: _span_sampler(card_size, _anchor),
+                    card.size,
+                    placed,
+                    spacing_px=span_spacing_px,
+                    overlap_fraction=overlap,
+                )
+                placed.append((x, y, card.width, card.height))
+            else:
+                x, y = _span_sampler(card.size, anchor_rect)
             combined.paste(card, (x, y), card)
         return _save_png_atomic(combined, output_path)
 
@@ -1705,6 +1815,9 @@ def _compose_scattered_photos(
             max(1, round(monitor.width * size_fraction)),
             max(1, round(monitor.height * size_fraction)),
         )
+        panel_size = (monitor.width, monitor.height)
+        panel_spacing_px = round(spacing * min(monitor.width, monitor.height))
+        placed: list[tuple[int, int, int, int]] = []
         card_specs = [
             (image_path, rng.uniform(-10.0, 10.0) if tilt else 0.0)
             for image_path in images_by_monitor.get(monitor.name, [])
@@ -1718,7 +1831,17 @@ def _compose_scattered_photos(
                 bar_color=bar_color,
                 caption=caption,
             )
-            x, y = _random_card_position((monitor.width, monitor.height), card.size, rng)
+            if layout_active:
+                x, y = _find_card_position(
+                    lambda card_size, _panel=panel_size: _random_card_position(_panel, card_size, rng),
+                    card.size,
+                    placed,
+                    spacing_px=panel_spacing_px,
+                    overlap_fraction=overlap,
+                )
+                placed.append((x, y, card.width, card.height))
+            else:
+                x, y = _random_card_position(panel_size, card.size, rng)
             panel.paste(card, (x, y), card)
         combined.paste(panel, panel_position)
     return _save_png_atomic(combined, output_path)
@@ -1735,9 +1858,18 @@ def compose_polaroid(
     tilt: bool = True,
     background: str = "dark",
     captions: bool = False,
+    spacing: float = 0.0,
+    overlap: float = 1.0,
     rng: random.Random | None = None,
 ) -> Path:
-    """Compose random framed Polaroid prints per monitor or across the virtual desktop."""
+    """Compose random framed Polaroid prints per monitor or across the virtual desktop.
+
+    ``spacing`` is the minimum edge gap between prints as a fraction of the
+    smaller placement-region dimension (0 = prints may touch); ``overlap`` is
+    the maximum fraction of one print's area that another print may cover
+    (1.0 = no limit). Limits are soft: when no random position satisfies them
+    the last draw is used so a wallpaper is always composed.
+    """
 
     try:
         background_color = POSTCARD_BACKGROUND_COLORS[background]
@@ -1756,6 +1888,8 @@ def compose_polaroid(
         span=span,
         tilt=tilt,
         caption=captions,
+        spacing=spacing,
+        overlap=overlap,
         rng=rng,
     )
 

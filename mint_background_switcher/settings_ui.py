@@ -32,6 +32,8 @@ from .config import (
     DEFAULT_NIGHT_START,
     DEFAULT_NEXT_HOTKEY,
     DEFAULT_PAUSE_HOTKEY,
+    DEFAULT_POLAROID_OVERLAP,
+    DEFAULT_POLAROID_SPACING,
     DEFAULT_PREVIOUS_HOTKEY,
     DEFAULT_REDRAW_HOTKEY,
     DEFAULT_STARTUP_DELAY_MINUTES,
@@ -652,6 +654,8 @@ class SettingsApp(tk.Tk):
         "polaroid_tilt_var",
         "polaroid_captions_var",
         "polaroid_background_var",
+        "polaroid_spacing_var",
+        "polaroid_overlap_var",
         "collage_count_var",
         "overlay_title_var",
         "overlay_artist_var",
@@ -727,6 +731,8 @@ class SettingsApp(tk.Tk):
         self.polaroid_tilt_var = tk.BooleanVar(value=True)
         self.polaroid_captions_var = tk.BooleanVar(value=False)
         self.polaroid_background_var = tk.StringVar(value=POSTCARD_BACKGROUND_CHOICES[0])
+        self.polaroid_spacing_var = tk.IntVar(value=round(DEFAULT_POLAROID_SPACING * 100))
+        self.polaroid_overlap_var = tk.IntVar(value=round(DEFAULT_POLAROID_OVERLAP * 100))
         self.monitor_folder_var = tk.StringVar()
         self.update_status_var = tk.StringVar()
         first_collection = public_collections.PUBLIC_COLLECTIONS[0]
@@ -1296,6 +1302,39 @@ class SettingsApp(tk.Tk):
             *POSTCARD_BACKGROUND_CHOICES,
         )
         self.polaroid_background_menu.pack(side=tk.LEFT)
+        polaroid_fit_options = ttk.Frame(self.polaroid_options)
+        polaroid_fit_options.pack(fill=tk.X, pady=(8, 0))
+        self.polaroid_spacing_label = ttk.Label(polaroid_fit_options, text="Minimum spacing:")
+        self.polaroid_spacing_label.pack(side=tk.LEFT)
+        self.polaroid_spacing_spinbox = ttk.Spinbox(
+            polaroid_fit_options,
+            from_=0,
+            to=100,
+            textvariable=self.polaroid_spacing_var,
+            width=4,
+        )
+        self.polaroid_spacing_spinbox.pack(side=tk.LEFT, padx=(5, 2))
+        ttk.Label(polaroid_fit_options, text="% of the smaller screen side").pack(
+            side=tk.LEFT, padx=(0, 24)
+        )
+        self.polaroid_overlap_label = ttk.Label(polaroid_fit_options, text="Maximum overlap:")
+        self.polaroid_overlap_label.pack(side=tk.LEFT)
+        self.polaroid_overlap_spinbox = ttk.Spinbox(
+            polaroid_fit_options,
+            from_=0,
+            to=100,
+            textvariable=self.polaroid_overlap_var,
+            width=4,
+        )
+        self.polaroid_overlap_spinbox.pack(side=tk.LEFT, padx=(5, 2))
+        ttk.Label(polaroid_fit_options, text="% of a print").pack(side=tk.LEFT)
+        self.polaroid_fit_help = ttk.Label(
+            self.polaroid_options,
+            text="Spacing keeps prints apart and the overlap limit caps how much one print may cover another (100% = no limit, the historic behavior). If no spot fits both limits, a print is placed anyway.",
+            justify=tk.LEFT,
+            wraplength=820,
+        )
+        self.polaroid_fit_help.pack(anchor="w", pady=(6, 0))
         self.polaroid_background_help = ttk.Label(
             self.polaroid_options,
             text="Textured backgrounds are generated locally—no photographic texture or download.",
@@ -2186,6 +2225,8 @@ class SettingsApp(tk.Tk):
         self.polaroid_tilt_var.set(profile.polaroid_tilt)
         self.polaroid_captions_var.set(profile.polaroid_captions)
         self.polaroid_background_var.set(profile.polaroid_background)
+        self.polaroid_spacing_var.set(round(profile.polaroid_spacing * 100))
+        self.polaroid_overlap_var.set(round(profile.polaroid_overlap * 100))
         self.collage_count_var.set(profile.collage_count)
         self._shared_sources_display = [str(p) for p in profile.shared_folders]
         self._disabled_sources_display = self._disabled_source_keys(profile)
@@ -2773,6 +2814,24 @@ class SettingsApp(tk.Tk):
         )
         if polaroid_background not in POSTCARD_BACKGROUND_CHOICES:
             polaroid_background = POSTCARD_BACKGROUND_CHOICES[0]
+        polaroid_spacing_var = vars(self).get("polaroid_spacing_var")
+        polaroid_spacing = DEFAULT_POLAROID_SPACING
+        if polaroid_spacing_var is not None:
+            try:
+                polaroid_spacing = max(0, min(100, int(polaroid_spacing_var.get()))) / 100.0
+            except (ValueError, tk.TclError):
+                raise ValueError(
+                    "Minimum spacing must be a whole number between 0 and 100."
+                ) from None
+        polaroid_overlap_var = vars(self).get("polaroid_overlap_var")
+        polaroid_overlap = DEFAULT_POLAROID_OVERLAP
+        if polaroid_overlap_var is not None:
+            try:
+                polaroid_overlap = max(0, min(100, int(polaroid_overlap_var.get()))) / 100.0
+            except (ValueError, tk.TclError):
+                raise ValueError(
+                    "Maximum overlap must be a whole number between 0 and 100."
+                ) from None
         collage_count_var = vars(self).get("collage_count_var")
         collage_count = DEFAULT_COLLAGE_COUNT
         if collage_count_var is not None:
@@ -2918,6 +2977,8 @@ class SettingsApp(tk.Tk):
             polaroid_span=polaroid_span,
             polaroid_tilt=polaroid_tilt,
             polaroid_background=polaroid_background,
+            polaroid_spacing=polaroid_spacing,
+            polaroid_overlap=polaroid_overlap,
             collage_count=collage_count,
             startup_delay_minutes=startup_delay_minutes,
             fade_transition_seconds=fade_transition_seconds,

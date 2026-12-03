@@ -1549,6 +1549,8 @@ def _switch_once_with_state(
                         tilt=profile.polaroid_tilt,
                         background=profile.polaroid_background,
                         captions=profile.polaroid_captions,
+                        spacing=profile.polaroid_spacing,
+                        overlap=profile.polaroid_overlap,
                         rng=rng,
                     )
                 except ImageDecodeError as exc:

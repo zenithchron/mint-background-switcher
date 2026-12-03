@@ -1856,6 +1856,196 @@ def test_polaroid_size_setting_measurably_changes_print_size(tmp_path: Path):
         assert large_print_pixels > small_print_pixels * 2
 
 
+@pytest.mark.parametrize(
+    ("candidate", "placed", "spacing_px", "overlap_fraction", "expected"),
+    [
+        # Nothing placed yet: always fine.
+        ((200, 200), [], 0, 0.0, True),
+        # Non-overlapping: edge distance is the larger axis gap (here 40 px).
+        ((340, 0), [(0, 0, 300, 300)], 0, 1.0, True),
+        ((340, 0), [(0, 0, 300, 300)], 41, 1.0, False),
+        ((340, 0), [(0, 0, 300, 300)], 40, 1.0, True),
+        # Touching edges have zero distance: fine without spacing, not with.
+        ((300, 0), [(0, 0, 300, 300)], 0, 1.0, True),
+        ((300, 0), [(0, 0, 300, 300)], 1, 1.0, False),
+        # Partial overlap (100x100 of the 90000 px area): capped by fraction.
+        ((200, 200), [(0, 0, 300, 300)], 0, 0.0, False),
+        ((200, 200), [(0, 0, 300, 300)], 0, 0.05, False),
+        ((200, 200), [(0, 0, 300, 300)], 0, 1.0, True),
+        # Full overlap: allowed only at the 1.0 cap (historic behavior).
+        ((0, 0), [(0, 0, 300, 300)], 0, 0.99, False),
+        ((0, 0), [(0, 0, 300, 300)], 0, 1.0, True),
+        # A large print fully engulfing a small placed one: capped by the
+        # smaller area, so 100% of the small print is covered.
+        ((0, 0), [(0, 0, 100, 100)], 0, 0.99, False),
+        ((0, 0), [(0, 0, 100, 100)], 0, 1.0, True),
+    ],
+)
+def test_polaroid_placement_check_enforces_spacing_and_overlap(
+    candidate, placed, spacing_px, overlap_fraction, expected
+):
+    card = (300, 300)
+    x, y = candidate
+    assert images_module._polaroid_placement_ok(
+        x,
+        y,
+        card,
+        placed,
+        spacing_px=spacing_px,
+        overlap_fraction=overlap_fraction,
+    ) is expected
+
+
+def _fake_scattered(monkeypatch, positions, card_size=(300, 300)):
+    """Pin the tile size and the random-position sampler to a fixed sequence."""
+
+    def fake_polaroid_tile(image_path, _cell_size, angle, *, bar_color, caption):
+        del image_path, angle, bar_color, caption
+        return Image.new("RGBA", card_size, (248, 246, 238, 255))
+
+    drawn = []
+
+    def fake_position(panel_size, _card_size, rng):
+        del panel_size, rng
+        position = positions[len(drawn) % len(positions)]
+        drawn.append(position)
+        return position
+
+    monkeypatch.setattr(images_module, "_polaroid_tile", fake_polaroid_tile)
+    monkeypatch.setattr(images_module, "_random_card_position", fake_position)
+    return drawn
+
+
+def test_polaroid_overlap_limit_rejects_conflicting_positions(monkeypatch, tmp_path: Path):
+    center = (810, 390)  # 300x300 print centered on 1920x1080
+    top_left = (0, 0)
+    bottom_right = (1620, 780)
+    # Five conflicting draws (on top of the first print) then two free corners.
+    # Slot 0 goes to print 1, so print 2 sees slots 1-5 before the free corner.
+    drawn = _fake_scattered(monkeypatch, [center] * 6 + [top_left, bottom_right])
+    monitors = [Monitor("A", 1920, 1080, 0, 0)]
+
+    output = compose_polaroid(
+        monitors,
+        {"A": ["a", "b"]},
+        tmp_path / "polaroid-overlap.png",
+        tilt=False,
+        overlap=0.0,
+        rng=random.Random(3),
+    )
+
+    # Print 1 takes the center on its first draw; print 2 rejects the five
+    # overlapping draws and settles on the first free corner: 7 draws total.
+    assert drawn == [center] * 6 + [top_left]
+    with Image.open(output) as wallpaper:
+        assert wallpaper.size == (1920, 1080)
+
+
+def test_polaroid_spacing_rejects_close_non_overlapping_positions(monkeypatch, tmp_path: Path):
+    center = (810, 390)
+    close_right = (1150, 390)  # 40 px horizontal gap, no overlap
+    far_corner = (1620, 780)  # >= 216 px away from the center on both axes
+    drawn = _fake_scattered(monkeypatch, [center] * 6 + [close_right, far_corner])
+    monitors = [Monitor("A", 1920, 1080, 0, 0)]
+
+    output = compose_polaroid(
+        monitors,
+        {"A": ["a", "b"]},
+        tmp_path / "polaroid-spacing.png",
+        tilt=False,
+        spacing=0.2,
+        overlap=0.0,
+        rng=random.Random(3),
+    )
+
+    # spacing = 20% of the smaller side = 216 px: print 2 rejects the five
+    # overlapping draws AND the 40 px-away draw before taking the far corner,
+    # so 8 draws total (a spacing-less check would stop at 7).
+    assert drawn == [center] * 6 + [close_right, far_corner]
+    with Image.open(output) as wallpaper:
+        assert wallpaper.size == (1920, 1080)
+
+
+def test_polaroid_span_applies_layout_limits(monkeypatch, tmp_path: Path):
+    center = (810, 390)
+    top_left = (0, 0)
+    sequence = [center] * 6 + [top_left]
+    drawn = []
+
+    def fake_polaroid_tile(image_path, _cell_size, angle, *, bar_color, caption):
+        del image_path, angle, bar_color, caption
+        return Image.new("RGBA", (300, 300), (248, 246, 238, 255))
+
+    def counting_spanning(canvas_size, card_size, rng, *, anchor_rect):
+        del canvas_size, card_size, rng, anchor_rect
+        position = sequence[len(drawn) % len(sequence)]
+        drawn.append(position)
+        return position
+
+    monkeypatch.setattr(images_module, "_polaroid_tile", fake_polaroid_tile)
+    monkeypatch.setattr(images_module, "_random_spanning_card_position", counting_spanning)
+    monitors = [Monitor("A", 1920, 1080, 0, 0)]
+
+    output = compose_polaroid(
+        monitors,
+        {"A": ["a", "b"]},
+        tmp_path / "polaroid-span-limits.png",
+        span=True,
+        tilt=False,
+        overlap=0.0,
+        rng=random.Random(3),
+    )
+
+    # Same 5-reject-then-free-corner behavior in span mode.
+    assert drawn == [center] * 6 + [top_left]
+    with Image.open(output) as wallpaper:
+        assert wallpaper.size == (1920, 1080)
+
+
+def test_polaroid_layout_limits_fail_open_when_unsatisfiable(monkeypatch, tmp_path: Path):
+    center = (810, 390)
+    drawn = _fake_scattered(monkeypatch, [center])
+    monitors = [Monitor("A", 1920, 1080, 0, 0)]
+
+    output = compose_polaroid(
+        monitors,
+        {"A": ["a", "b", "c"]},
+        tmp_path / "polaroid-fail-open.png",
+        tilt=False,
+        overlap=0.0,
+        rng=random.Random(3),
+    )
+
+    # Every print after the first exhausts the retry budget on the single
+    # conflicting position and is placed there anyway: 1 + 2 * 40 draws.
+    assert len(drawn) == 1 + 2 * images_module.PLACEMENT_TRIES
+    with Image.open(output) as wallpaper:
+        assert wallpaper.size == (1920, 1080)
+
+
+def test_polaroid_defaults_keep_historic_random_placement(tmp_path: Path):
+    sources = []
+    for index, color in enumerate(((210, 50, 60), (50, 190, 90), (60, 90, 220))):
+        path = tmp_path / f"polaroid-default-{index}.png"
+        Image.new("RGB", (120, 80), color).save(path)
+        sources.append(str(path))
+    monitors = [Monitor("A", 480, 320, 0, 0)]
+
+    historic = compose_polaroid(
+        monitors, {"A": sources}, tmp_path / "historic.png", rng=random.Random(13)
+    )
+    explicit_defaults = compose_polaroid(
+        monitors,
+        {"A": sources},
+        tmp_path / "explicit-defaults.png",
+        spacing=0.0,
+        overlap=1.0,
+        rng=random.Random(13),
+    )
+
+    assert historic.read_bytes() == explicit_defaults.read_bytes()
+
+
 @pytest.mark.parametrize("background", POSTCARD_BACKGROUND_CHOICES)
 def test_polaroid_background_matches_postcard_background_byte_for_byte(background: str, tmp_path: Path):
     monitors = [Monitor("A", 120, 80, 0, 0)]

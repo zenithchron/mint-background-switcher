@@ -261,6 +261,8 @@ def test_profile_context_stays_visible_on_every_settings_page(monkeypatch, tmp_p
                         app.polaroid_tilt_checkbutton,
                         app.polaroid_captions_checkbutton,
                         app.polaroid_background_menu,
+                        app.polaroid_spacing_spinbox,
+                        app.polaroid_overlap_spinbox,
                     )
                 )
             elif layout == "per-monitor":
@@ -484,6 +486,8 @@ def test_profile_context_stays_visible_on_every_settings_page(monkeypatch, tmp_p
                             app.polaroid_tilt_checkbutton,
                             app.polaroid_captions_checkbutton,
                             app.polaroid_background_menu,
+                            app.polaroid_spacing_spinbox,
+                            app.polaroid_overlap_spinbox,
                         )
                     )
                 elif layout == "per-monitor":
@@ -716,6 +720,8 @@ def test_layout_workspace_tracks_profile_loading_and_pending_layout_changes(monk
             mode="polaroid",
             polaroid_count=9,
             polaroid_span=True,
+            polaroid_spacing=0.25,
+            polaroid_overlap=0.5,
         )
         app.profile_var.set("Prints")
         app.notebook.select(app.layout_tab)
@@ -733,6 +739,8 @@ def test_layout_workspace_tracks_profile_loading_and_pending_layout_changes(monk
         assert app.polaroid_options.winfo_ismapped()
         assert app.polaroid_count_var.get() == 9
         assert app.polaroid_span_var.get() is True
+        assert app.polaroid_spacing_var.get() == 25
+        assert app.polaroid_overlap_var.get() == 50
 
         app.mode_var.set("postcard")
         app.update_idletasks()
@@ -2242,6 +2250,8 @@ def test_settings_mode_menu_exposes_polaroid_and_applies_selection(monkeypatch, 
                     profile.polaroid_span,
                     profile.polaroid_tilt,
                     profile.polaroid_background,
+                    profile.polaroid_spacing,
+                    profile.polaroid_overlap,
                 )
             )
 
@@ -2330,12 +2340,26 @@ def test_settings_mode_menu_exposes_polaroid_and_applies_selection(monkeypatch, 
             "Textured backgrounds are generated locally—no photographic texture or download."
         )
         assert app.polaroid_background_var.get() == "dark"
+        assert app.polaroid_spacing_spinbox.winfo_ismapped()
+        assert app.polaroid_overlap_spinbox.winfo_ismapped()
+        assert app.polaroid_spacing_label.cget("text") == "Minimum spacing:"
+        assert app.polaroid_overlap_label.cget("text") == "Maximum overlap:"
+        assert app.polaroid_spacing_var.get() == 0
+        assert app.polaroid_overlap_var.get() == 100
+        assert int(float(app.polaroid_spacing_spinbox.cget("from"))) == 0
+        assert int(float(app.polaroid_spacing_spinbox.cget("to"))) == 100
+        assert int(float(app.polaroid_overlap_spinbox.cget("from"))) == 0
+        assert int(float(app.polaroid_overlap_spinbox.cget("to"))) == 100
         app.polaroid_background_var.set("watercolor paper")
         app.update_idletasks()
         options_right = app.polaroid_options.winfo_rootx() + app.polaroid_options.winfo_width()
         options_bottom = app.polaroid_options.winfo_rooty() + app.polaroid_options.winfo_height()
         for widget in (
             app.polaroid_background_menu,
+            app.polaroid_spacing_label,
+            app.polaroid_spacing_spinbox,
+            app.polaroid_overlap_label,
+            app.polaroid_overlap_spinbox,
             app.polaroid_background_help,
         ):
             assert widget.winfo_rootx() + widget.winfo_width() <= options_right
@@ -2355,12 +2379,14 @@ def test_settings_mode_menu_exposes_polaroid_and_applies_selection(monkeypatch, 
         app.polaroid_span_var.set(True)
         app.polaroid_tilt_var.set(False)
         app.polaroid_background_var.set("watercolor paper")
+        app.polaroid_spacing_var.set(25)
+        app.polaroid_overlap_var.set(50)
         app.update_idletasks()
         assert app.polaroid_count_label.cget("text") == "Polaroid photos across all screens:"
         app._apply_next()
         _pump_until(app, lambda: not app._apply_busy)
         assert saved_modes == ["polaroid"]
-        assert saved_polaroid_options == [(7, 0.8, True, False, "watercolor paper")]
+        assert saved_polaroid_options == [(7, 0.8, True, False, "watercolor paper", 0.25, 0.5)]
         assert applied_profiles == ["Default"]
         assert messages and messages[-1][0] == "Applied"
 
@@ -2380,8 +2406,8 @@ def test_settings_mode_menu_exposes_polaroid_and_applies_selection(monkeypatch, 
         _pump_until(app, lambda: not app._apply_busy)
         assert saved_modes == ["polaroid", "polaroid"]
         assert saved_polaroid_options == [
-            (7, 0.8, True, False, "watercolor paper"),
-            (7, 0.8, True, False, "watercolor paper"),
+            (7, 0.8, True, False, "watercolor paper", 0.25, 0.5),
+            (7, 0.8, True, False, "watercolor paper", 0.25, 0.5),
         ]
         assert messages[-1][0] == "Safe black fallback"
         assert "No usable source images" in messages[-1][1]
@@ -2395,11 +2421,44 @@ def test_settings_mode_menu_exposes_polaroid_and_applies_selection(monkeypatch, 
         _pump_until(app, lambda: not app._apply_busy)
         assert saved_modes == ["polaroid", "polaroid", "polaroid"]
         assert saved_polaroid_options == [
-            (7, 0.8, True, False, "watercolor paper"),
-            (7, 0.8, True, False, "watercolor paper"),
-            (7, 0.8, True, False, "watercolor paper"),
+            (7, 0.8, True, False, "watercolor paper", 0.25, 0.5),
+            (7, 0.8, True, False, "watercolor paper", 0.25, 0.5),
+            (7, 0.8, True, False, "watercolor paper", 0.25, 0.5),
         ]
         assert errors == [("Apply failed", "polaroid preview failed")]
+    finally:
+        app.destroy()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_settings_polaroid_layout_limits_persist_and_reject_invalid_input(monkeypatch, tmp_path):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    app = settings_ui.SettingsApp()
+    try:
+        app.update_idletasks()
+        menu = app.nametowidget(app.mode_menu["menu"])
+        labels = [menu.entrycget(index, "label") for index in range(menu.index("end") + 1)]
+        menu.invoke(labels.index("polaroid"))
+        app.update_idletasks()
+
+        app.polaroid_spacing_var.set(12)
+        app.polaroid_overlap_var.set(35)
+        profile = app._profile_from_fields("Default")
+        assert profile.polaroid_spacing == 0.12
+        assert profile.polaroid_overlap == 0.35
+
+        app.polaroid_spacing_var.set(400)  # out of range: clamped at save time
+        assert app._profile_from_fields("Default").polaroid_spacing == 1.0
+
+        app.polaroid_overlap_var.set("not a percent")
+        with pytest.raises(ValueError, match="Maximum overlap must be a whole number between 0 and 100."):
+            app._profile_from_fields("Default")
+        app.polaroid_overlap_var.set(35)
+        app.polaroid_spacing_var.set("twelve")
+        with pytest.raises(ValueError, match="Minimum spacing must be a whole number between 0 and 100."):
+            app._profile_from_fields("Default")
     finally:
         app.destroy()
 

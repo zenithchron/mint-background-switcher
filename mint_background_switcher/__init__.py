@@ -1,5 +1,5 @@
 """Mint Background Switcher package."""
 
-__version__ = "0.2.48"
+__version__ = "0.2.49"
 APP_ID = "mint-background-switcher"
 APP_NAME = "Mint Background Switcher"

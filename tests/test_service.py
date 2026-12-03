@@ -1123,6 +1123,8 @@ def test_polaroid_mode_uses_configured_images_per_monitor_size_and_tilt(monkeypa
     cfg.get_profile("P").polaroid_count = 7
     cfg.get_profile("P").polaroid_size = 0.8
     cfg.get_profile("P").polaroid_tilt = False
+    cfg.get_profile("P").polaroid_spacing = 0.25
+    cfg.get_profile("P").polaroid_overlap = 0.5
     save_config(cfg)
     captured = {}
 
@@ -1137,6 +1139,8 @@ def test_polaroid_mode_uses_configured_images_per_monitor_size_and_tilt(monkeypa
         tilt=True,
         background="dark",
         captions=False,
+        spacing=0.0,
+        overlap=1.0,
         rng=None,
     ):
         captured["monitors"] = [monitor.name for monitor in monitors]
@@ -1147,6 +1151,8 @@ def test_polaroid_mode_uses_configured_images_per_monitor_size_and_tilt(monkeypa
         captured["tilt"] = tilt
         captured["background"] = background
         captured["captions"] = captions
+        captured["spacing"] = spacing
+        captured["overlap"] = overlap
         captured["rng"] = rng
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)
         Path(output_path).write_bytes(b"polaroid")
@@ -1185,6 +1191,8 @@ def test_polaroid_mode_uses_configured_images_per_monitor_size_and_tilt(monkeypa
     assert captured["span"] is False
     assert captured["tilt"] is False
     assert captured["background"] == "dark"
+    assert captured["spacing"] == 0.25
+    assert captured["overlap"] == 0.5
     assert isinstance(captured["rng"], random.Random)
     assert "profile:P:polaroid" not in state.remaining
     assert draw_counts == [("profile:P:polaroid", 14)]
@@ -1360,6 +1368,8 @@ def test_polaroid_live_redraws_when_a_selected_source_disappears(monkeypatch, tm
         tilt=True,
         background="dark",
         captions=False,
+        spacing=0.0,
+        overlap=1.0,
         rng=None,
     ):
         attempts.append({name: list(paths) for name, paths in images_by_monitor.items()})
@@ -1377,6 +1387,8 @@ def test_polaroid_live_redraws_when_a_selected_source_disappears(monkeypatch, tm
             tilt=tilt,
             background=background,
             captions=captions,
+            spacing=spacing,
+            overlap=overlap,
             rng=rng,
         )
 

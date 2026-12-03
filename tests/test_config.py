@@ -584,6 +584,26 @@ def test_polaroid_options_roundtrip_with_backward_compatible_defaults_and_bounds
     assert configured.to_dict()["profiles"]["P"]["polaroid_size"] == 0.8
     assert configured.to_dict()["profiles"]["P"]["polaroid_span"] is True
     assert configured.to_dict()["profiles"]["P"]["polaroid_tilt"] is False
+    # Layout limits default to the historic unrestricted behavior.
+    assert defaults.get_profile().polaroid_spacing == 0.0
+    assert defaults.get_profile().polaroid_overlap == 1.0
+
+    limited = Config.from_dict(
+        {
+            "active_profile": "P",
+            "profiles": {
+                "P": {
+                    "mode": "polaroid",
+                    "polaroid_spacing": 0.25,
+                    "polaroid_overlap": 0.5,
+                }
+            },
+        }
+    )
+    assert limited.get_profile().polaroid_spacing == 0.25
+    assert limited.get_profile().polaroid_overlap == 0.5
+    assert limited.to_dict()["profiles"]["P"]["polaroid_spacing"] == 0.25
+    assert limited.to_dict()["profiles"]["P"]["polaroid_overlap"] == 0.5
 
     malformed_tilt = Config.from_dict(
         {"active_profile": "P", "profiles": {"P": {"polaroid_tilt": ["not", "a", "boolean"]}}}
@@ -598,6 +618,23 @@ def test_polaroid_options_roundtrip_with_backward_compatible_defaults_and_bounds
     )
     assert (high.get_profile().polaroid_count, high.get_profile().polaroid_size) == (100, 1.0)
     assert (low.get_profile().polaroid_count, low.get_profile().polaroid_size) == (1, 0.0)
+
+
+def test_polaroid_layout_limits_clamp_and_fall_back():
+    # (value, expected_overlap, expected_spacing): invalid values fall back
+    # to each field's own default (0.0 for spacing, 1.0 for overlap).
+    cases = [
+        ("0.25", 0.25, 0.25),
+        (1, 1.0, 1.0),
+        (0, 0.0, 0.0),
+        (1.5, 1.0, 1.0),  # clamped to the valid 0..1 range
+        (-0.4, 0.0, 0.0),  # clamped to the valid 0..1 range
+        ("garbage", 1.0, 0.0),
+        (None, 1.0, 0.0),
+    ]
+    for value, expected_overlap, expected_spacing in cases:
+        assert Profile.from_dict("P", {"polaroid_overlap": value}).polaroid_overlap == expected_overlap
+        assert Profile.from_dict("P", {"polaroid_spacing": value}).polaroid_spacing == expected_spacing
 
 
 def test_effects_roundtrip_and_invalid_effect_falls_back():

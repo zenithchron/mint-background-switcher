@@ -140,6 +140,13 @@ DEFAULT_STARTUP_DELAY_MINUTES = 0.0
 MAX_STARTUP_DELAY_MINUTES = 720.0
 DEFAULT_FADE_TRANSITION_SECONDS = 0.0
 MAX_FADE_TRANSITION_SECONDS = 10.0
+# Polaroid print layout (JBS print fine-tuning parity). Spacing is the minimum
+# edge gap between prints as a fraction of the smaller placement-region
+# dimension (0 = prints may touch, the historic behavior). Overlap is the
+# maximum fraction of one print's area that another print may cover
+# (1.0 = no limit, the historic behavior).
+DEFAULT_POLAROID_SPACING = 0.0
+DEFAULT_POLAROID_OVERLAP = 1.0
 # Topology-change refresh (JBS monitor-change parity): when the connected
 # monitor layout changes, re-apply the current wallpaper for the new layout.
 # On by default so a plugged-in or unplugged monitor gets the wallpaper
@@ -239,6 +246,21 @@ def _coerce_photo_size(value: Any, default: float = 0.5) -> float:
     if not math.isfinite(size):
         return default
     return max(0.0, min(1.0, size))
+
+
+def _coerce_percent_fraction(value: Any, default: float) -> float:
+    """Clamp a saved 0-1 fraction (Polaroid spacing/overlap) into range.
+
+    Non-numeric or non-finite values fall back to the default so a malformed
+    saved value can never wedge the Polaroid layout at a bogus limit.
+    """
+    try:
+        fraction = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(fraction):
+        return default
+    return max(0.0, min(1.0, fraction))
 
 
 def _coerce_fade_transition(value: Any, default: float = DEFAULT_FADE_TRANSITION_SECONDS) -> float:
@@ -601,6 +623,17 @@ class Profile:
     # positional-argument order stays stable (see
     # tests/test_config.py::test_postcard_background_preserves_legacy_profile_positional_arguments).
     polaroid_background: str = "dark"
+    # Minimum edge gap between Polaroid prints, as a fraction of the smaller
+    # placement-region dimension (JBS print fine-tuning parity). 0 = prints may
+    # touch (historic behavior). Appended last so the legacy positional-argument
+    # order stays stable (see
+    # tests/test_config.py::test_postcard_background_preserves_legacy_profile_positional_arguments).
+    polaroid_spacing: float = DEFAULT_POLAROID_SPACING
+    # Maximum fraction of one Polaroid print's area that another print may
+    # cover (JBS print fine-tuning parity). 1.0 = no limit (historic behavior).
+    # Appended last so the legacy positional-argument order stays stable (see
+    # tests/test_config.py::test_postcard_background_preserves_legacy_profile_positional_arguments).
+    polaroid_overlap: float = DEFAULT_POLAROID_OVERLAP
 
     @classmethod
     def from_dict(cls, name: str, data: dict[str, Any]) -> "Profile":
@@ -690,6 +723,14 @@ class Profile:
             polaroid_span=_coerce_bool(data.get("polaroid_span", False)),
             polaroid_tilt=_coerce_bool(data.get("polaroid_tilt", True), default=True),
             polaroid_background=polaroid_background,
+            polaroid_spacing=_coerce_percent_fraction(
+                data.get("polaroid_spacing", DEFAULT_POLAROID_SPACING),
+                DEFAULT_POLAROID_SPACING,
+            ),
+            polaroid_overlap=_coerce_percent_fraction(
+                data.get("polaroid_overlap", DEFAULT_POLAROID_OVERLAP),
+                DEFAULT_POLAROID_OVERLAP,
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -752,6 +793,8 @@ class Profile:
             "polaroid_span": self.polaroid_span,
             "polaroid_tilt": self.polaroid_tilt,
             "polaroid_background": self.polaroid_background,
+            "polaroid_spacing": self.polaroid_spacing,
+            "polaroid_overlap": self.polaroid_overlap,
         }
 
     def folders_for_monitor(self, monitor_name: str) -> list[str]:

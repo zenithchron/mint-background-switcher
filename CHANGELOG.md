@@ -4,6 +4,21 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.49] - 2026-12-03
+
+### Added
+
+- **Polaroid spacing and overlap controls** (JBS "backdrop controls" parity — the last remaining Polaroid fine-tuning gap):
+  - **Settings → Layout & Appearance → Polaroid** gains two new options: **Minimum spacing** (0–100, "% of the smaller screen side") keeps non-overlapping prints at least that far apart, and **Maximum overlap** (0–100, "% of a print") caps how much of one print another print may cover (100% = no limit).
+  - The limits apply to both the per-screen and span-across-screens Polaroid layouts. Placement retries up to 40 random positions per print before falling back — if no spot satisfies both limits, a print is still placed (the wallpaper is always composed, same fail-open behavior as the rest of the rotation pipeline).
+  - The defaults preserve the historic behavior exactly: **0% spacing** (prints may touch) and **100% overlap** (no limit) produce the same random layouts as before this release, so existing profiles are unaffected.
+  - Both values are stored per profile with the rest of the Polaroid options (pending until **Save Profile** / **Save & Apply Now**) and survive profile switching and restarts.
+  - The fixed 944×668 minimum settings layout is verified under both ttk themes: the new option row fits the Polaroid section without pushing any control outside the window.
+
+### Changed
+
+- Bumped the package version to `0.2.49`.
+
 ## [0.2.48] - 2026-12-02
 
 ### Added
