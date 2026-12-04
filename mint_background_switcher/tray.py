@@ -13,7 +13,7 @@ from .autostart import disable_autostart, enable_autostart, tray_command
 from .config import load_config, save_config
 from .hotkeys import source_wrapper_argv
 from .service import SwitchCancelled, black_screen, pause, previous_wallpaper, redraw_current, shuffle_monitor_assignments, switch_once
-from .state import load_state
+from .state import is_first_run, load_state
 
 TRAY_ICON_CANDIDATES = (
     "view-preview-symbolic",          # eye-shaped, rendered monochrome by Mint themes
@@ -221,6 +221,18 @@ class TrayApp:
     def _build_menu(self) -> None:
         Gtk = self.Gtk
         menu = Gtk.Menu()
+        # First-run guidance (roadmap section 7): a top-of-menu pointer for
+        # machines without a saved config. The menu is rebuilt whenever the
+        # Settings window closes, so the item disappears after the first
+        # Settings session without a restart.
+        try:
+            first_run = is_first_run()
+        except Exception:
+            first_run = False
+        if first_run:
+            item_first = Gtk.MenuItem(label="First time? Open Settings...")
+            item_first.connect("activate", self._settings)
+            menu.append(item_first)
         item_next = Gtk.MenuItem(label="Next")
         item_next.connect("activate", self._next)
         menu.append(item_next)

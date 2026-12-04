@@ -4,6 +4,17 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.51] - 2026-12-04
+
+### Added
+
+- **Built-in help in Settings** (roadmap section 7 "integrated help"): **Settings → Updates & About** gains a **Help** section with a **Show Help...** button. It opens a dedicated help window with twelve topics — Getting started, Picture sources, Layouts & display, Text overlays, Rotation & shortcuts, Run conditions, Never Show Again, Public collections, Storage & settings files, Updates & about, Black screen, and Troubleshooting — starting on the topic that matches the page you are viewing (context help), with the topic switchable in a dropdown. The same text is available from the terminal: `mint-background-switcher help` lists the topics and `mint-background-switcher help <topic>` prints one (by key or title).
+- **First-run guidance** (roadmap section 7 "first-run guidance"): on a machine without a saved settings file, the Settings status line shows a one-time welcome hint ("First time? Add a picture folder on the Sources page, pick a layout, then press Save & Apply Now."), and the tray menu gains a top-of-menu **First time? Open Settings...** item. Both disappear automatically after the first Settings session (recorded in the runtime state, so they stay hidden even if the config is later deleted); upgrades on existing machines never see them.
+
+### Changed
+
+- Bumped the package version to `0.2.51`.
+
 ## [0.2.50] - 2026-12-03
 
 ### Added

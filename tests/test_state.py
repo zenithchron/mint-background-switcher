@@ -87,3 +87,58 @@ def test_last_topology_roundtrips_and_defaults_to_none():
     assert RuntimeState.from_dict({"last_topology": None}).last_topology is None
     assert RuntimeState.from_dict({"last_topology": {}}).last_topology is None
     assert RuntimeState.from_dict({"last_topology": ""}).last_topology is None
+
+
+def test_first_run_seen_roundtrips_and_defaults_to_false():
+    state = RuntimeState(first_run_seen=True)
+    assert state.to_dict()["first_run_seen"] is True
+    assert RuntimeState.from_dict(state.to_dict()).first_run_seen is True
+
+    assert RuntimeState().first_run_seen is False
+    # Legacy state files without the key stay "not seen" (first run).
+    assert RuntimeState.from_dict({}).first_run_seen is False
+    assert RuntimeState.from_dict({"first_run_seen": None}).first_run_seen is False
+    assert RuntimeState.from_dict({"first_run_seen": 1}).first_run_seen is True
+
+
+def test_is_first_run_requires_missing_config_and_unseen_flag(monkeypatch, tmp_path):
+    from mint_background_switcher.config import load_config, save_config
+    from mint_background_switcher.state import is_first_run, mark_first_run_seen, load_state
+
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+
+    # No config file and no state file: this is a first run.
+    assert is_first_run() is True
+
+    # Recording that the user has seen the app hides the hint from now on,
+    # even though the config still does not exist.
+    mark_first_run_seen()
+    assert load_state().first_run_seen is True
+    assert is_first_run() is False
+
+    # A saved config also ends the first run, even without the flag: clear
+    # the state so only the config decides.
+    state_path = tmp_path / "config" / "state.json"
+    if state_path.exists():
+        state_path.unlink()
+    save_config(load_config())
+    assert is_first_run() is False
+
+    # Both the config and the flag gone: first run again.
+    (tmp_path / "config" / "config.json").unlink()
+    assert is_first_run() is True
+
+
+def test_mark_first_run_seen_never_raises_on_missing_or_corrupt_state(monkeypatch, tmp_path):
+    from mint_background_switcher.state import mark_first_run_seen, load_state
+
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    # No state file yet: the helper creates it through the transaction.
+    mark_first_run_seen()
+    assert load_state().first_run_seen is True
+
+    # A corrupt state file degrades to defaults and the flag is still written.
+    state_path = tmp_path / "config" / "state.json"
+    state_path.write_text("{not json", encoding="utf-8")
+    mark_first_run_seen()
+    assert load_state().first_run_seen is True

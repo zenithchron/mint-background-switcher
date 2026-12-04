@@ -708,6 +708,111 @@ def test_settings_every_tab_still_opens_its_page(monkeypatch, tmp_path):
         app.destroy()
 
 
+def _find_widgets(window, widget_type):
+    """Collect all descendants (and self) of ``window`` of ``widget_type``."""
+
+    found = []
+    if isinstance(window, widget_type):
+        found.append(window)
+    for child in window.winfo_children():
+        found.extend(_find_widgets(child, widget_type))
+    return found
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_help_button_opens_context_sensitive_single_instance_help_window(monkeypatch, tmp_path):
+    from mint_background_switcher.help_topics import get_topic, list_topics
+
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    app = settings_ui.SettingsApp()
+    try:
+        assert app._help_window is None
+        # On the rotation page, help must open on the rotation topic.
+        app.notebook.select(app.rotation_tab)
+        app.update_idletasks()
+        app.help_button.invoke()
+        app.update_idletasks()
+        window = app._help_window
+        assert window is not None
+        assert window.winfo_exists()
+        assert "Help" in window.title()
+
+        combo = _find_widgets(window, settings_ui.ttk.Combobox)[0]
+        text = _find_widgets(window, tk.Text)[0]
+        rotation_topic = get_topic("rotation")
+        assert rotation_topic is not None
+        assert combo.get() == rotation_topic.title
+        assert rotation_topic.body in text.get("1.0", "end-1c")
+        assert len(list_topics()) == len(combo["values"])
+
+        # Switching tabs and re-invoking must lift the same window, not stack.
+        app.notebook.select(app.sources_tab)
+        app.update_idletasks()
+        app.help_button.invoke()
+        app.update_idletasks()
+        assert app._help_window is window
+
+        # An explicit topic override opens the requested topic directly.
+        close = next(b for b in _find_widgets(window, settings_ui.ttk.Button) if b["text"] == "Close")
+        close.invoke()
+        app.update_idletasks()
+        assert app._help_window is None
+        app._show_help("black-screen")
+        app.update_idletasks()
+        window2 = app._help_window
+        assert window2 is not None
+        black_topic = get_topic("black-screen")
+        assert black_topic is not None
+        combo2 = _find_widgets(window2, settings_ui.ttk.Combobox)[0]
+        text2 = _find_widgets(window2, tk.Text)[0]
+        assert combo2.get() == black_topic.title
+        assert black_topic.body in text2.get("1.0", "end-1c")
+        # Close the help window before tearing the main window down.
+        close2 = next(b for b in _find_widgets(window2, settings_ui.ttk.Button) if b["text"] == "Close")
+        close2.invoke()
+        app.update_idletasks()
+        assert app._help_window is None
+    finally:
+        app.destroy()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_first_run_status_hint_shows_without_config_and_clears_after_close(monkeypatch, tmp_path):
+    from mint_background_switcher.state import is_first_run, load_state
+
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    assert is_first_run() is True
+    app = settings_ui.SettingsApp()
+    try:
+        assert "First time?" in app.status_var.get()
+    finally:
+        # Closing Settings without unsaved changes records the first run.
+        app._request_close()
+    assert load_state().first_run_seen is True
+    assert is_first_run() is False
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_no_first_run_hint_when_a_config_already_exists(monkeypatch, tmp_path):
+    from mint_background_switcher.config import load_config
+    from mint_background_switcher.state import is_first_run
+
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    load_config()  # creates the config file: this machine is not first-run
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    assert is_first_run() is False
+    app = settings_ui.SettingsApp()
+    try:
+        assert "First time?" not in app.status_var.get()
+    finally:
+        app.destroy()
+
+
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
 def test_layout_workspace_tracks_profile_loading_and_pending_layout_changes(monkeypatch, tmp_path):
     monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))

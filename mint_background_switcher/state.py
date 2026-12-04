@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from .paths import state_file, xdg_config_dir
+from .paths import config_file, state_file, xdg_config_dir
 from .storage import atomic_write_json_unlocked, locked_file, locked_read_json, locked_write_json, lock_path_for, read_json_unlocked
 
 #: How many previously applied wallpapers are kept per profile so the
@@ -33,6 +33,10 @@ class RuntimeState:
     # applied for; None until the first apply. Read by the topology-change
     # refresh to decide whether a redraw is due.
     last_topology: str | None = None
+    # First-run guidance flag: once the user has opened Settings (or saved
+    # anything) the welcome hint and tray "first run" item stay hidden even
+    # if the config file is later deleted.
+    first_run_seen: bool = False
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "RuntimeState":
@@ -63,6 +67,7 @@ class RuntimeState:
             wallpaper_slot=wallpaper_slot,
             wallpaper_history=_parse_wallpaper_history(data.get("wallpaper_history")),
             last_topology=last_topology_raw if isinstance(last_topology_raw, str) and last_topology_raw else None,
+            first_run_seen=bool(data.get("first_run_seen", False)),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -77,6 +82,7 @@ class RuntimeState:
             "wallpaper_slot": self.wallpaper_slot,
             "wallpaper_history": self.wallpaper_history,
             "last_topology": self.last_topology,
+            "first_run_seen": self.first_run_seen,
         }
 
 
@@ -150,6 +156,42 @@ def state_transaction(
             if on_error is not None:
                 on_error(exc)
             raise
+
+
+def is_first_run(state_path: Path | None = None) -> bool:
+    """Whether MBS has not been set up on this machine yet.
+
+    True only while neither a saved configuration file exists nor the
+    first-run flag has been recorded (see :func:`mark_first_run_seen`).
+    Machines with an existing config are never first-run, so upgrades
+    never show the welcome hint; brand-new installs see it until the
+    user opens Settings once.
+    """
+
+    if load_state(state_path).first_run_seen:
+        return False
+    try:
+        return not config_file().exists()
+    except OSError:
+        return False
+
+
+def mark_first_run_seen(state_path: Path | None = None) -> None:
+    """Record that the user has used MBS, hiding first-run guidance.
+
+    No-op-safe: works on a missing or corrupt state file and never
+    raises, because first-run bookkeeping must not break the caller.
+    Skips the write when the flag is already recorded (it is only ever
+    set, never cleared), so closing Settings repeatedly costs nothing.
+    """
+
+    try:
+        if load_state(state_path).first_run_seen:
+            return
+        with state_transaction(state_path) as state:
+            state.first_run_seen = True
+    except Exception:
+        pass
 
 
 def _normalized_pool(pool: list[str]) -> list[str]:

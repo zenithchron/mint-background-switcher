@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__
+from . import APP_NAME, __version__
 from .availability import CollectionUnavailableError
 from .autostart import disable_autostart, enable_autostart, tray_command
 from .config import ensure_config, load_config
@@ -350,6 +350,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--profile",
         default=None,
         help="Profile whose overlay settings to use (default: active profile; if overlays are disabled, all fields are shown)",
+    )
+
+    help_p = sub.add_parser(
+        "help",
+        help="List help topics, or show one topic (the same text as the in-app Help window)",
+    )
+    help_p.add_argument(
+        "topic",
+        nargs="?",
+        default=None,
+        help="Topic key or title to show (default: list every topic)",
     )
     return parser
 
@@ -741,6 +752,28 @@ def main(argv: list[str] | None = None) -> int:
         except (ValueError, OSError, WorkingDirectoryError) as exc:
             print(f"overlay-preview failed: {exc}", file=sys.stderr)
             return 1
+        return 0
+    if args.command == "help":
+        from .help_topics import get_topic, list_topics
+
+        if args.topic is None:
+            print(f"{APP_NAME} help topics:")
+            print("Run: mint-background-switcher help <topic>")
+            print()
+            for topic in list_topics():
+                print(f"  {topic.key:<18} {topic.title} - {topic.summary}")
+            return 0
+        topic = get_topic(args.topic)
+        if topic is None:
+            print(f"Unknown help topic: {args.topic}", file=sys.stderr)
+            print()
+            print("Available topics:")
+            for t in list_topics():
+                print(f"  {t.key}")
+            return 2
+        print(topic.title)
+        print("=" * len(topic.title))
+        print(topic.body)
         return 0
     parser.error(f"Unhandled command: {args.command}")
     return 2

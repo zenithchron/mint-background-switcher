@@ -60,6 +60,7 @@ from .config import (
     parse_night_time,
     save_config,
 )
+from .help_topics import DEFAULT_TOPIC_KEY, list_topics, topic_for_tab
 from .hotkeys import register_all_cinnamon_hotkeys
 from .images import SUPPORTED_EXTENSIONS, SUPPORTED_TYPE_NAMES, is_usable_image
 from .monitor import Monitor, detect_monitors
@@ -89,6 +90,7 @@ from .sources import (
     web_source_cached_count,
     web_source_cache_dir,
 )
+from .state import is_first_run, mark_first_run_seen
 from .overlays import (
     DEFAULT_OVERLAY_CALENDAR_POSITION,
     MAX_NO_DRAW_ZONES,
@@ -670,6 +672,15 @@ class SettingsApp(tk.Tk):
         # Per-tree sequence numbers for in-flight availability probes, keyed
         # by id(tree); a newer refresh supersedes any probe it re-issues.
         self._availability_probe_seq: dict[int, int] = {}
+        # The single open Help window, or None while help is closed.
+        self._help_window: tk.Toplevel | None = None
+        # First-run state must be captured before load_config() below, which
+        # creates the config file on a fresh install (and thus ends the
+        # first run). See is_first_run() in state.py.
+        try:
+            self._first_run: bool = is_first_run()
+        except Exception:
+            self._first_run = False  # first-run bookkeeping must never block the window
         self.title(f"{APP_NAME} Settings — {__version__}")
         self.config_data: Config = load_config()
         self.profile_var = tk.StringVar(value=self.config_data.active_profile)
@@ -2098,12 +2109,33 @@ class SettingsApp(tk.Tk):
             command=self._toggle_autostart,
         )
         self.autostart_checkbutton.pack(side=tk.LEFT, padx=(3, 6))
+        help_frame = ttk.LabelFrame(self.about_tab, text="Help", padding=10)
+        help_frame.pack(fill=tk.X, pady=(8, 0))
+        ttk.Label(help_frame, text="Built-in help for every Settings page. Opens on the page you are viewing.").pack(
+            side=tk.LEFT, padx=(3, 6)
+        )
+        # Context help: the topic matches the currently selected tab.
+        self.help_button = ttk.Button(
+            help_frame,
+            text="Show Help...",
+            command=lambda: self._show_help(),
+        )
+        self.help_button.pack(side=tk.RIGHT, padx=(6, 3))
+        self._help_frame = help_frame
 
         # Non-modal status line (roadmap increment 6): routine results and
         # guidance prompts report here instead of modal popups, so everyday
         # editing never interrupts the workflow. Detail-heavy operation
         # reports and blocking warnings still use dialogs.
         self.status_var = tk.StringVar(value="Ready.")
+        # First-run guidance (roadmap section 7): a one-time welcome hint in
+        # the status line until the user opens Settings once (recorded in
+        # the runtime state). Machines with an existing config never see it.
+        if self._first_run:
+            self.status_var.set(
+                "First time? Add a picture folder on the Sources page, pick a layout, "
+                "then press Save & Apply Now."
+            )
         status_bar = ttk.Frame(root)
         status_bar.pack(fill=tk.X, pady=(0, 2))
         self.status_label = ttk.Label(status_bar, textvariable=self.status_var)
@@ -4680,6 +4712,90 @@ class SettingsApp(tk.Tk):
         self.current_picture_status_var = status_var
         self._refresh_current_pictures = refresh_sources
 
+    def _current_tab_topic_key(self) -> str | None:
+        """Map the currently selected settings tab to its help topic key."""
+
+        selected = str(self.notebook.select() or "")
+        if not selected:
+            return None
+        for attr in (
+            "sources_tab",
+            "layout_tab",
+            "overlays_tab",
+            "rotation_tab",
+            "conditions_tab",
+            "excluded_tab",
+            "collections_tab",
+            "storage_tab",
+            "about_tab",
+        ):
+            tab = getattr(self, attr, None)
+            if tab is not None and str(tab) == selected:
+                return topic_for_tab(attr.removesuffix("_tab")).key
+        return None
+
+    def _show_help(self, topic_key: str | None = None) -> None:
+        """Open the built-in help window (context-sensitive, single instance).
+
+        ``topic_key`` overrides the context default (the currently selected
+        settings tab); ``None`` opens on the matching topic or
+        :data:`DEFAULT_TOPIC_KEY`. Re-opening help lifts the existing window
+        instead of stacking another one.
+        """
+
+        if self._help_window is not None:
+            if self._help_window.winfo_exists():
+                self._help_window.lift()
+                self._help_window.focus_set()
+                return
+            # Stale reference to a destroyed window (e.g. killed externally);
+            # rebuild instead of lifting a dead widget.
+            self._help_window = None
+        topics = list_topics()
+        requested = topic_key or self._current_tab_topic_key() or DEFAULT_TOPIC_KEY
+        titles = [topic.title for topic in topics]
+        index = 0
+        for i, topic in enumerate(topics):
+            if topic.key == requested:
+                index = i
+                break
+        window = tk.Toplevel(self)
+        window.title(f"Help — {APP_NAME}")
+        window.minsize(560, 420)
+        window.resizable(True, True)
+        top = ttk.Frame(window, padding=(10, 10, 10, 0))
+        top.pack(fill=tk.X)
+        ttk.Label(top, text="Topic:").pack(side=tk.LEFT, padx=(0, 6))
+        combo = ttk.Combobox(top, state="readonly", values=titles)
+        combo.current(index)
+        combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        text = tk.Text(window, wrap="word", state="disabled", padx=12, pady=10, relief=tk.FLAT)
+        scrollbar = ttk.Scrollbar(window, orient="vertical", command=text.yview)
+        text.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(10, 0), pady=(8, 0))
+
+        def show_topic(_event=None) -> None:
+            chosen = topics[combo.current() or 0]
+            text.configure(state="normal")
+            text.delete("1.0", "end")
+            text.insert("1.0", chosen.body)
+            text.configure(state="disabled")
+
+        combo.bind("<<ComboboxSelected>>", show_topic)
+        show_topic()
+
+        def close_help() -> None:
+            self._help_window = None
+            window.destroy()
+
+        buttons = ttk.Frame(window, padding=(10, 0, 10, 10))
+        buttons.pack(fill=tk.X)
+        ttk.Button(buttons, text="Close", command=close_help).pack(side=tk.RIGHT)
+        window.protocol("WM_DELETE_WINDOW", close_help)
+        self._help_window = window
+        window.focus_set()
+
     def _show_about(self) -> None:
         messagebox.showinfo(
             f"About {APP_NAME}",
@@ -4784,6 +4900,10 @@ class SettingsApp(tk.Tk):
             if save and not self._save_current(show_success=False):
                 # The save failed and reported its error; keep Settings open.
                 return
+        # First-run guidance: closing Settings for the first time records
+        # that the user has seen the app, hiding the welcome hint and the
+        # tray "first run" item from now on.
+        mark_first_run_seen()
         self.destroy()
 
     def _start_update_task(

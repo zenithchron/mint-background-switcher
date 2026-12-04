@@ -16,6 +16,38 @@ def test_version_flag_reports_package_version(capsys):
     assert f"mint-background-switcher {__version__}" in capsys.readouterr().out
 
 
+def test_help_lists_all_topics(capsys):
+    from mint_background_switcher.help_topics import list_topics
+
+    assert cli.main(["help"]) == 0
+    out = capsys.readouterr().out
+    for topic in list_topics():
+        assert topic.key in out
+        assert topic.title in out
+
+
+def test_help_shows_a_topic_by_key_and_title_case_insensitively(capsys):
+    from mint_background_switcher.help_topics import get_topic
+
+    for lookup in ("black-screen", "Black Screen", "black screen"):
+        assert cli.main(["help", lookup]) == 0
+        out = capsys.readouterr().out
+        topic = get_topic("black-screen")
+        assert topic is not None
+        assert topic.title in out
+        assert topic.body in out
+
+
+def test_help_unknown_topic_lists_available_keys_and_exits_nonzero(capsys):
+    from mint_background_switcher.help_topics import list_topics
+
+    assert cli.main(["help", "no-such-topic"]) != 0
+    captured = capsys.readouterr()
+    assert "no-such-topic" in captured.err
+    for topic in list_topics():
+        assert topic.key in captured.out
+
+
 def test_save_current_command_passes_destination_and_force(monkeypatch, capsys, tmp_path):
     destination = tmp_path / "saved.png"
     calls = []
