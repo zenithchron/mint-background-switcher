@@ -60,6 +60,7 @@ from .config import (
     parse_night_time,
     save_config,
 )
+from .diagnostics import collect_diagnostics, render_report, write_report
 from .help_topics import DEFAULT_TOPIC_KEY, list_topics, topic_for_tab
 from .hotkeys import register_all_cinnamon_hotkeys
 from .images import SUPPORTED_EXTENSIONS, SUPPORTED_TYPE_NAMES, is_usable_image
@@ -674,6 +675,16 @@ class SettingsApp(tk.Tk):
         self._availability_probe_seq: dict[int, int] = {}
         # The single open Help window, or None while help is closed.
         self._help_window: tk.Toplevel | None = None
+        # The single open diagnostics report window, or None while closed.
+        self._diagnostics_window: tk.Toplevel | None = None
+        # The report's read-only text view, set when the window is created.
+        self._diagnostics_text_view: tk.Text | None = None
+        # Set while a background thread is gathering the diagnostics report.
+        self._diagnostics_busy = False
+        # The in-flight diagnostics collection thread, joined on completion.
+        self._diagnostics_worker: threading.Thread | None = None
+        # The most recent report shown in the diagnostics window.
+        self._diagnostics_report: dict | None = None
         # First-run state must be captured before load_config() below, which
         # creates the config file on a fresh install (and thus ends the
         # first run). See is_first_run() in state.py.
@@ -2086,8 +2097,8 @@ class SettingsApp(tk.Tk):
             ),
             justify=tk.LEFT,
             wraplength=760,
-        ).pack(anchor="w", pady=(0, 16))
-        maintenance = ttk.LabelFrame(self.about_tab, text="Application updates", padding=10)
+        ).pack(anchor="w", pady=(0, 10))
+        maintenance = ttk.LabelFrame(self.about_tab, text="Application updates", padding=6)
         maintenance.pack(fill=tk.X)
         ttk.Label(maintenance, text="Application updates:").pack(side=tk.LEFT, padx=(3, 6))
         self.update_button = ttk.Button(maintenance, text="Check for Updates...", command=self._check_for_updates)
@@ -2095,7 +2106,7 @@ class SettingsApp(tk.Tk):
         self.rollback_button = ttk.Button(maintenance, text="Roll Back...", command=self._rollback_update)
         self.rollback_button.pack(side=tk.LEFT, padx=3)
         ttk.Label(maintenance, textvariable=self.update_status_var).pack(side=tk.LEFT, padx=(8, 3))
-        startup_frame = ttk.LabelFrame(self.about_tab, text="Startup", padding=(10, 6))
+        startup_frame = ttk.LabelFrame(self.about_tab, text="Startup", padding=(8, 4))
         startup_frame.pack(fill=tk.X, pady=(8, 0))
         self.autostart_var = tk.BooleanVar()
         try:
@@ -2109,7 +2120,7 @@ class SettingsApp(tk.Tk):
             command=self._toggle_autostart,
         )
         self.autostart_checkbutton.pack(side=tk.LEFT, padx=(3, 6))
-        help_frame = ttk.LabelFrame(self.about_tab, text="Help", padding=10)
+        help_frame = ttk.LabelFrame(self.about_tab, text="Help", padding=6)
         help_frame.pack(fill=tk.X, pady=(8, 0))
         ttk.Label(help_frame, text="Built-in help for every Settings page. Opens on the page you are viewing.").pack(
             side=tk.LEFT, padx=(3, 6)
@@ -2122,6 +2133,20 @@ class SettingsApp(tk.Tk):
         )
         self.help_button.pack(side=tk.RIGHT, padx=(6, 3))
         self._help_frame = help_frame
+        diagnostics_frame = ttk.LabelFrame(self.about_tab, text="Diagnostics", padding=6)
+        diagnostics_frame.pack(fill=tk.X, pady=(8, 0))
+        ttk.Label(
+            diagnostics_frame,
+            text="Read-only report about this installation, for troubleshooting and support requests.",
+        ).pack(side=tk.LEFT, padx=(3, 6))
+        self.diagnostics_button = ttk.Button(
+            diagnostics_frame,
+            text="Generate Diagnostics...",
+            padding=(10, 2),
+            command=self._show_diagnostics,
+        )
+        self.diagnostics_button.pack(side=tk.RIGHT, padx=(6, 3))
+        self._diagnostics_frame = diagnostics_frame
 
         # Non-modal status line (roadmap increment 6): routine results and
         # guidance prompts report here instead of modal popups, so everyday
@@ -4366,6 +4391,22 @@ class SettingsApp(tk.Tk):
                         parent=self,
                     )
                     continue
+                if kind == "diagnostics-done":
+                    if self._diagnostics_worker is not None:
+                        self._diagnostics_worker.join()
+                    self._diagnostics_worker = None
+                    self._diagnostics_busy = False
+                    self.diagnostics_button.state(["!disabled"])
+                    if error is not None:
+                        self.status_var.set("Diagnostics failed; see the error dialog.")
+                        messagebox.showerror(
+                            f"Diagnostics — {APP_NAME}",
+                            f"Collecting the diagnostics report failed:\n\n{error}",
+                            parent=self,
+                        )
+                    else:
+                        self._show_diagnostics_report(result)
+                    continue
                 if kind in {"apply-done", "black-done"}:
                     if self._apply_worker is not None:
                         self._apply_worker.join()
@@ -4794,6 +4835,135 @@ class SettingsApp(tk.Tk):
         ttk.Button(buttons, text="Close", command=close_help).pack(side=tk.RIGHT)
         window.protocol("WM_DELETE_WINDOW", close_help)
         self._help_window = window
+        window.focus_set()
+
+    def _show_diagnostics(self) -> None:
+        """Collect a read-only diagnostics report in the background and show it.
+
+        The report window is a single instance: generating again while it is
+        open replaces its contents instead of stacking another window. The
+        collection runs off the GUI thread (tool probes involve subprocesses)
+        and reports back through the shared operation-results queue, the same
+        thread-safe handoff the apply/refresh workers use.
+        """
+
+        if self._diagnostics_busy:
+            return
+        self._diagnostics_busy = True
+        self.diagnostics_button.state(["disabled"])
+        self.status_var.set("Gathering diagnostics...")
+
+        def run() -> None:
+            try:
+                report = collect_diagnostics()
+            except Exception as exc:
+                self._operation_results.put(("diagnostics-done", None, exc))
+            else:
+                self._operation_results.put(("diagnostics-done", report, None))
+
+        worker = threading.Thread(target=run, name="mbs-settings-diagnostics", daemon=False)
+        self._diagnostics_worker = worker
+        try:
+            worker.start()
+        except Exception:
+            self._diagnostics_worker = None
+            self._diagnostics_busy = False
+            self.diagnostics_button.state(["!disabled"])
+            self.status_var.set("Ready.")
+            raise
+
+    def _show_diagnostics_report(self, report: dict) -> None:
+        """Open (or reuse) the report window and fill it with the report text."""
+
+        # The latest collected report: Copy/Save always act on the current
+        # generation, even when the window was created by an earlier one.
+        self._diagnostics_report = report
+        text = render_report(report)
+        window = self._diagnostics_window
+        if window is not None and not window.winfo_exists():
+            self._diagnostics_window = None
+            window = None
+        if window is None:
+            window = tk.Toplevel(self)
+            window.title(f"Diagnostics — {APP_NAME}")
+            window.minsize(640, 480)
+            window.resizable(True, True)
+            report_view: tk.Text = tk.Text(
+                window,
+                wrap="none",
+                state="disabled",
+                padx=12,
+                pady=10,
+                relief=tk.FLAT,
+                font=("Courier", 10),
+            )
+            y_scrollbar = ttk.Scrollbar(window, orient="vertical", command=report_view.yview)
+            x_scrollbar = ttk.Scrollbar(window, orient="horizontal", command=report_view.xview)
+            report_view.configure(yscrollcommand=y_scrollbar.set, xscrollcommand=x_scrollbar.set)
+            x_scrollbar.pack(side=tk.BOTTOM, fill=tk.X)
+            y_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+            report_view.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(10, 0), pady=(10, 0))
+            self._diagnostics_text_view = report_view
+            buttons = ttk.Frame(window, padding=(10, 0, 10, 10))
+            buttons.pack(fill=tk.X)
+
+            def copy_report() -> None:
+                current_view = self._diagnostics_text_view
+                if current_view is None:
+                    return
+                window.clipboard_clear()
+                window.clipboard_append(current_view.get("1.0", "end-1c"))
+                self.status_var.set("Diagnostics report copied to the clipboard.")
+
+            def save_report() -> None:
+                if self._diagnostics_report is None:
+                    return
+                stamp = datetime.now().strftime("%Y-%m-%d")
+                destination = filedialog.asksaveasfilename(
+                    parent=window,
+                    title="Save diagnostics report",
+                    initialfile=f"mint-background-switcher-diagnostics-{stamp}.txt",
+                    defaultextension=".txt",
+                    filetypes=[("Text report", "*.txt"), ("All files", "*")],
+                )
+                if not destination:
+                    return
+                try:
+                    saved = write_report(
+                        destination,
+                        self._diagnostics_report,
+                        as_json=str(destination).lower().endswith(".json"),
+                    )
+                except OSError as write_exc:
+                    self.status_var.set("Saving the diagnostics report failed.")
+                    messagebox.showerror(
+                        f"Diagnostics — {APP_NAME}",
+                        f"Could not save the report:\n\n{write_exc}",
+                        parent=window,
+                    )
+                    return
+                self.status_var.set(f"Diagnostics report saved to {saved}.")
+
+            def close_diagnostics() -> None:
+                self._diagnostics_window = None
+                window.destroy()
+
+            ttk.Button(buttons, text="Copy Report", command=copy_report).pack(side=tk.LEFT, padx=(0, 6))
+            ttk.Button(buttons, text="Save As...", command=save_report).pack(side=tk.LEFT)
+            ttk.Button(buttons, text="Close", command=close_diagnostics).pack(side=tk.RIGHT)
+            window.protocol("WM_DELETE_WINDOW", close_diagnostics)
+            self._diagnostics_window = window
+        view = self._diagnostics_text_view
+        if view is None:
+            # Unreachable: the text view is created together with the window.
+            self.status_var.set("Diagnostics report could not be displayed.")
+            return
+        view.configure(state="normal")
+        view.delete("1.0", "end")
+        view.insert("1.0", text)
+        view.configure(state="disabled")
+        self.status_var.set("Diagnostics report ready.")
+        window.lift()
         window.focus_set()
 
     def _show_about(self) -> None:

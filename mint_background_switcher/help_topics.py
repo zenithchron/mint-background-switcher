@@ -248,7 +248,7 @@ File locations:
     HelpTopic(
         "updates-about",
         "Updates & about",
-        "Check for updates, roll back, start at login, and this help.",
+        "Check for updates, roll back, start at login, diagnostics, and this help.",
         """\
 Updates & About page (shared by every profile):
 - Check for Updates...: download and install the newest published
@@ -258,6 +258,14 @@ Updates & About page (shared by every profile):
   misbehaves.
 - Start at login (tray icon + rotation): a machine-level switch that
   writes or removes the autostart entry immediately.
+- Generate Diagnostics...: collect a read-only report about this
+  installation (desktop, monitors, state, profiles, condition
+  detectors, hotkeys, cache, startup log tail) and open it in a window
+  with Copy Report and Save As... buttons. The report never changes
+  anything; web source URLs appear masked to scheme://host, and the
+  post-switch command value is never included, so it is safe to share
+  in a support request. The terminal equivalent is
+  mint-background-switcher diagnostics [--json] [--output FILE].
 - Show Help...: open this help, starting on the topic that matches
   the page you are viewing.
 
@@ -313,10 +321,18 @@ Common situations and their fixes:
 - An update caused a problem: Updates & About: Roll Back..., or run
   mint-background-switcher rescue from a terminal to disable MBS and
   reset the Cinnamon wallpaper/session settings it manages.
+- Anything else: generate a diagnostics report — Settings, Updates &
+  About, Generate Diagnostics... (or mint-background-switcher
+  diagnostics from a terminal). It reads the desktop, monitors,
+  runtime state, profiles, condition detectors, hotkeys, autostart,
+  cache, and startup log without changing anything; save or copy it
+  and attach it to a support request.
 
 From the terminal: mint-background-switcher status prints the active
 profile, state, and detected monitors; mint-background-switcher
-rescue is the full reset.
+diagnostics prints the full read-only diagnostics report (--json for
+scripts, --output FILE to save it); mint-background-switcher rescue
+is the full reset.
 """,
     ),
 )

@@ -423,7 +423,12 @@ def test_profile_context_stays_visible_on_every_settings_page(monkeypatch, tmp_p
                 app.import_settings_button,
                 app.backup_status_label,
             ),
-            str(app.about_tab): (app.about_scope_label, app.update_button, app.rollback_button),
+            str(app.about_tab): (
+                app.about_scope_label,
+                app.update_button,
+                app.rollback_button,
+                app.diagnostics_button,
+            ),
         }
         for page in pages:
             app.notebook.select(page)
@@ -546,6 +551,19 @@ def test_profile_context_stays_visible_on_every_settings_page(monkeypatch, tmp_p
                 *context_controls,
                 *footer_controls,
                 *page_controls[str(app.excluded_tab)],
+            ):
+                assert_visible_inside_window(control)
+            assert app.winfo_reqwidth() <= settings_ui.SETTINGS_WINDOW_TARGET_WIDTH
+            assert app.winfo_reqheight() <= settings_ui.SETTINGS_WINDOW_TARGET_HEIGHT
+
+            app.notebook.select(app.about_tab)
+            app.update_idletasks()
+            app.update()
+            for control in (
+                app.profile_context_frame,
+                *context_controls,
+                *footer_controls,
+                *page_controls[str(app.about_tab)],
             ):
                 assert_visible_inside_window(control)
             assert app.winfo_reqwidth() <= settings_ui.SETTINGS_WINDOW_TARGET_WIDTH
@@ -774,6 +792,93 @@ def test_help_button_opens_context_sensitive_single_instance_help_window(monkeyp
         close2.invoke()
         app.update_idletasks()
         assert app._help_window is None
+    finally:
+        app.destroy()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_diagnostics_button_generates_read_only_report_window(monkeypatch, tmp_path):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    app = settings_ui.SettingsApp()
+    try:
+        assert app._diagnostics_window is None
+        assert not app._diagnostics_busy
+        app.notebook.select(app.about_tab)
+        app.update_idletasks()
+        app.diagnostics_button.invoke()
+        _pump_until(app, lambda: app._diagnostics_window is not None, timeout=10)
+        _pump_until(app, lambda: not app._diagnostics_busy, timeout=10)
+        window = app._diagnostics_window
+        assert window is not None
+        assert window.winfo_exists()
+        assert "Diagnostics" in window.title()
+        assert app.status_var.get() == "Diagnostics report ready."
+        assert app.diagnostics_button.instate(["!disabled"])
+
+        view = app._diagnostics_text_view
+        assert view is not None
+        text = view.get("1.0", "end-1c")
+        assert text.startswith("Mint Background Switcher diagnostics")
+        assert "Product" in text and "Desktop" in text and "Profiles" in text
+        assert "did not change any settings or state" in text
+
+        # Re-generating must reuse the same window and replace its content.
+        app.diagnostics_button.invoke()
+        _pump_until(app, lambda: not app._diagnostics_busy, timeout=10)
+        again = app._diagnostics_window
+        assert again is window
+        assert window.winfo_exists()
+
+        # Copy/Save must act on the latest generation, not the window's
+        # first one: replace the content with a distinguishable report.
+        latest = app._diagnostics_report
+        assert latest is not None
+        replaced = {
+            **latest,
+            "product": {**latest["product"], "version": "9.9.9-diagnostics-test"},
+        }
+        app._show_diagnostics_report(replaced)
+        assert app._diagnostics_report is replaced
+        current_view = app._diagnostics_text_view
+        assert current_view is not None
+        assert "9.9.9-diagnostics-test" in current_view.get("1.0", "end-1c")
+        copy = next(b for b in _find_widgets(window, settings_ui.ttk.Button) if b["text"] == "Copy Report")
+        copy.invoke()
+        for _ in range(10):
+            window.update()
+        assert "9.9.9-diagnostics-test" in window.clipboard_get()
+
+        # Close button and WM delete both clear the single-instance slot.
+        close = next(b for b in _find_widgets(window, settings_ui.ttk.Button) if b["text"] == "Close")
+        close.invoke()
+        app.update_idletasks()
+        assert app._diagnostics_window is None
+        assert not window.winfo_exists()
+
+        app.diagnostics_button.invoke()
+        _pump_until(app, lambda: app._diagnostics_window is not None, timeout=10)
+        _pump_until(app, lambda: not app._diagnostics_busy, timeout=10)
+        second = app._diagnostics_window
+        assert second is not None
+        assert second is not window
+        assert second.winfo_exists()
+        # Destroying the Toplevel directly leaves the slot stale; the next
+        # generation must still work and replace the dead window.
+        second.destroy()
+        app.update_idletasks()
+        app.diagnostics_button.invoke()
+        _pump_until(
+            app,
+            lambda: app._diagnostics_window is not None and app._diagnostics_window.winfo_exists(),
+            timeout=10,
+        )
+        _pump_until(app, lambda: not app._diagnostics_busy, timeout=10)
+        revived = app._diagnostics_window
+        assert revived is not None
+        assert revived is not second
+        assert revived.winfo_exists()
     finally:
         app.destroy()
 

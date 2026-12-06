@@ -59,6 +59,10 @@ The Settings redesign is being delivered in independently verified increments. S
 
 ## Change log
 
+### 0.2.52 - 2026-12-06
+
+**Diagnostics report** (roadmap section 7): **Settings → Updates & About** gains a **Diagnostics** section with a **Generate Diagnostics...** button. It collects a read-only report about this installation in a background thread and opens it in a report window with **Copy Report** and **Save As...** buttons. The report covers the detected desktop, live monitors, installation files (config, state, startup log, autostart entry, application menu entry), the working directory with its free disk space, the runtime state (active profile, pause/black screen, last wallpaper, previous-wallpaper history), per-profile summaries (layout, interval, fit mode, shared and per-monitor sources, web sources, enabled conditions, and whether a post-switch command is set — its value is never included), tool availability (xrandr, gsettings, xprintidle, gdbus), current condition-detector values (power, remote session, idle time, lock state, watched process), registered hotkeys and their bindings, the autostart state, the web source cache statistics, and the startup log tail (last 20 lines). The terminal equivalent is `mint-background-switcher diagnostics` (`--json` for scripts, `--output FILE` to save directly). Collection is fail-open per section and never changes settings or state. The report is safe to share in a support request: web source URLs appear masked to `scheme://host` (no path, query, fragment, or credentials). Package version bumped to `0.2.52`.
+
 ### 0.2.51 - 2026-12-04
 
 **Built-in help and first-run guidance** (roadmap section 7): **Settings → Updates & About** gains a **Help** section with a **Show Help...** button that opens a dedicated help window — twelve topics (Getting started, Picture sources, Layouts & display, Text overlays, Rotation & shortcuts, Run conditions, Never Show Again, Public collections, Storage & settings files, Updates & about, Black screen, Troubleshooting) in a topic dropdown and a scrollable text area — starting on the topic that matches the page you are viewing, so help is context-sensitive without leaving the page you are on. The same text ships in the terminal: `mint-background-switcher help` lists every topic with a one-line summary, and `mint-background-switcher help <topic>` (by key or title, e.g. `help black-screen`) prints the full topic; an unknown topic lists the available keys and exits non-zero. First-run guidance: a machine without a saved settings file sees a one-time welcome hint in the Settings status line ("First time? Add a picture folder on the Sources page, pick a layout, then press Save & Apply Now.") and a **First time? Open Settings...** item at the top of the tray menu. Both clear after the first Settings session — the fact is recorded in the runtime state, so deleting the config later does not bring the hint back — and machines that already have a config (upgrades) never see them. Package version bumped to `0.2.51`.
@@ -600,6 +604,20 @@ $HOME/.local/bin/mint-background-switcher settings
 
 A versioned launcher can also be run directly from its directory under `~/.local/share/mint-background-switcher/versions/`. See [SECURITY.md](SECURITY.md) for the updater's trust boundary.
 
+## Diagnostics
+
+**Settings → Updates & About** has a **Diagnostics** section with a **Generate Diagnostics...** button. It collects a read-only report about this installation and opens it in a window with **Copy Report** and **Save As...** buttons. The report covers the detected desktop, live monitors, installation files, the working directory and its free space, runtime state, per-profile summaries, tool availability, current condition-detector values, registered hotkeys, autostart state, the web source cache, and the startup log tail (last 20 lines).
+
+The terminal equivalent is:
+
+```bash
+mint-background-switcher diagnostics            # plain text
+mint-background-switcher diagnostics --json     # for scripts
+mint-background-switcher diagnostics --output ~/report.txt   # save to a file
+```
+
+Collection never changes any settings or state. The report is safe to share in a support request: web source URLs appear masked to `scheme://host` (no path, query, or credentials), and the post-switch command value is never included — only whether one is set.
+
 ## Common commands
 
 ```bash
@@ -644,6 +662,9 @@ mint-background-switcher cached-pictures
 
 # Print web source cache statistics as JSON (pictures, feed records, temp files, byte totals)
 mint-background-switcher cache info
+
+# Generate a read-only diagnostics report (troubleshooting; safe to share)
+mint-background-switcher diagnostics
 
 # Clear the web source cache (only files the cache created; foreign files and subdirectories are kept)
 mint-background-switcher cache clear

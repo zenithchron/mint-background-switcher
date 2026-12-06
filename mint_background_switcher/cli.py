@@ -19,6 +19,7 @@ from .config_io import (
     load_export,
     reset_to_defaults,
 )
+from .diagnostics import collect_diagnostics, render_report, report_json, write_report
 from .hotkeys import HOTKEY_ACTIONS, register_all_cinnamon_hotkeys, register_cinnamon_hotkey
 from .monitor import detect_monitors
 from .overlays import DEFAULT_OVERLAY_CALENDAR_POSITION, overlays_enabled, read_picture_info, render_overlay_preview
@@ -199,6 +200,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("status", help="Print config/state/monitors")
     sub.add_parser("profiles", help="List profiles")
+
+    diagnostics_p = sub.add_parser(
+        "diagnostics",
+        help="Print a read-only diagnostics report for troubleshooting",
+    )
+    diagnostics_p.add_argument("--json", action="store_true", help="Print the report as JSON")
+    diagnostics_p.add_argument(
+        "--output",
+        metavar="FILE",
+        default=None,
+        help="Write the report to FILE instead of printing it",
+    )
 
     export = sub.add_parser(
         "export",
@@ -505,6 +518,22 @@ def main(argv: list[str] | None = None) -> int:
             "state": state.to_dict(),
             "monitors": [_monitor_to_dict(m) for m in detect_monitors()],
         }, indent=2, sort_keys=True))
+        return 0
+    if args.command == "diagnostics":
+        try:
+            report = collect_diagnostics()
+        except Exception as exc:
+            print(f"diagnostics failed: {exc}", file=sys.stderr)
+            return 1
+        if args.output:
+            try:
+                path = write_report(Path(args.output), report, as_json=args.json)
+            except OSError as exc:
+                print(f"diagnostics write failed: {exc}", file=sys.stderr)
+                return 1
+            print(path)
+        else:
+            print(report_json(report) if args.json else render_report(report))
         return 0
     if args.command == "profiles":
         cfg = load_config()

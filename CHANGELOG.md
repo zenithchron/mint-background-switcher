@@ -4,6 +4,17 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.52] - 2026-12-06
+
+### Added
+
+- **Diagnostics report** (roadmap section 7 "diagnostics"): **Settings → Updates & About** gains a **Diagnostics** section with a **Generate Diagnostics...** button that collects a read-only report about the installation and opens it in a window with **Copy Report** and **Save As...** buttons. The same report is available from the terminal: `mint-background-switcher diagnostics` (plain text), `--json` for scripts, and `--output FILE` to save it directly. The report covers the detected desktop, live monitors, installation files (config, state, startup log, autostart entry, application menu entry), the working directory with its free disk space, the runtime state (active profile, pause/black screen, last wallpaper, previous-wallpaper history), per-profile summaries (layout, interval, fit mode, shared and per-monitor sources, web sources, enabled conditions, and whether a post-switch command is set), tool availability (xrandr, gsettings, xprintidle, gdbus), current condition-detector values (power, remote session, idle time, lock state, watched process), registered hotkeys and their bindings, the autostart state, the web source cache statistics, and the startup log tail (last 20 lines). Collection is fail-open per section and never mutates any settings or state. Sharing-safe: web source URLs appear masked to `scheme://host` (no path, query, or credentials) and the post-switch command value is never included — only whether one is set.
+- The fixed 944×668 minimum settings layout is verified under both ttk themes: the new Diagnostics section fits the Updates & About page without pushing any control outside the window.
+
+### Changed
+
+- Bumped the package version to `0.2.52`.
+
 ## [0.2.51] - 2026-12-04
 
 ### Added
