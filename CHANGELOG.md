@@ -4,6 +4,17 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.53] - 2026-12-11
+
+### Added
+
+- **Web proxy for web picture sources and Public Collections** (roadmap section 7 "proxy support", JBS parity): **Settings → Storage** gains a **Web proxy (optional)** section with a **Proxy address** field, an **Apply Proxy** button, and a status line that shows whether a proxy is active. The address is `host:port` or `http(s)://host:port` (a bare `host:port` uses `http`); it is validated, normalized, and saved once for every profile (application scope). While a proxy is set, web picture source downloads (images and RSS/Atom feeds) and Public Collections downloads (metadata searches and every image, with the provider host allowlist still checked on each redirect) route through it. An empty address keeps the direct connection exactly as before, including any `http_proxy`/`https_proxy` environment variables. Credentials, paths, and IPv6 literals are rejected with an explanation; a hand-edited invalid value in the config file falls back to a direct connection. The terminal equivalent is `mint-background-switcher web-proxy show | set PROXY | clear` (JSON output).
+- **Reset to Defaults** keeps the proxy (like the working folder); **Import Settings** applies the proxy stored in the export (an export from an older version has none, so importing it clears the proxy). The diagnostics report lists the proxy in its web source cache section, and the built-in help covers it on the Storage and Troubleshooting topics.
+
+### Changed
+
+- Bumped the package version to `0.2.53`.
+
 ## [0.2.52] - 2026-12-06
 
 ### Added

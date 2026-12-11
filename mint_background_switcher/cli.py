@@ -40,6 +40,7 @@ from .service import (
     add_excluded_source_paths,
     add_web_source,
     black_screen,
+    get_web_proxy,
     list_excluded_source_paths,
     list_web_sources,
     list_shared_sources,
@@ -53,6 +54,7 @@ from .service import (
     run_loop,
     save_current_wallpaper,
     set_source_disabled,
+    set_web_proxy,
     shuffle_monitor_assignments,
     switch_once,
     toggle_pause,
@@ -269,6 +271,19 @@ def build_parser() -> argparse.ArgumentParser:
     ws_refresh = web_source_sub.add_parser("refresh", help="Download/update the profile's web sources now")
     ws_refresh.add_argument("--profile")
     ws_refresh.add_argument("--dry-run", action="store_true", help="Report cache state without downloading")
+
+    web_proxy = sub.add_parser(
+        "web-proxy",
+        help="Manage the web proxy for web picture sources and collection downloads",
+    )
+    web_proxy_sub = web_proxy.add_subparsers(dest="web_proxy_command", required=True)
+    web_proxy_sub.add_parser("show", help="Show the current web proxy setting")
+    wp_set = web_proxy_sub.add_parser(
+        "set",
+        help="Set the web proxy (host:port or http://host:port; empty clears it)",
+    )
+    wp_set.add_argument("proxy")
+    web_proxy_sub.add_parser("clear", help="Clear the web proxy (direct connection)")
 
     exclude_path = sub.add_parser(
         "exclude-path",
@@ -615,6 +630,19 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         except (ValueError, WorkingDirectoryError) as exc:
             print(f"web-source failed: {exc}", file=sys.stderr)
+            return 1
+    if args.command == "web-proxy":
+        try:
+            if args.web_proxy_command == "set":
+                proxy = set_web_proxy(args.proxy)
+            elif args.web_proxy_command == "clear":
+                proxy = set_web_proxy("")
+            else:
+                proxy = get_web_proxy()
+            print(json.dumps({"web_proxy": proxy}, indent=2, sort_keys=True))
+            return 0
+        except ValueError as exc:
+            print(f"web-proxy failed: {exc}", file=sys.stderr)
             return 1
     if args.command == "exclude-path":
         try:

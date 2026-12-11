@@ -65,6 +65,7 @@ from .sources import (
     WEB_SOURCE_TYPE,
     WebSourceCancelled,
     WebSourceStatus,
+    normalize_web_proxy,
     refresh_web_sources,
     validate_web_url,
     web_source_cache_dir,
@@ -378,6 +379,7 @@ def _web_sources_pool_folders(
     *,
     dry_run: bool,
     cancelled: Callable[[], bool] | None,
+    proxy: str = "",
 ) -> tuple[list[str], list[WebSourceStatus]]:
     """Resolve the profile's web sources to a cache folder for the rotation pool.
 
@@ -388,7 +390,13 @@ def _web_sources_pool_folders(
     if not profile.web_sources:
         return [], []
     try:
-        statuses = refresh_web_sources(profile, working_directory, dry_run=dry_run, cancelled=cancelled)
+        statuses = refresh_web_sources(
+            profile,
+            working_directory,
+            dry_run=dry_run,
+            cancelled=cancelled,
+            proxy=proxy,
+        )
     except WebSourceCancelled as exc:
         raise SwitchCancelled(str(exc)) from exc
     cache_dir = web_source_cache_dir(working_directory)
@@ -439,6 +447,37 @@ def remove_web_source(profile_name: str | None, raw_url: str) -> list[dict[str, 
     return _mutate_profile(profile_name, _remove)
 
 
+def get_web_proxy() -> str:
+    """The normalized web proxy setting (empty = direct connection)."""
+    return load_config(create=False).web_proxy
+
+
+def set_web_proxy(raw: str) -> str:
+    """Set the web proxy for every profile's web downloads.
+
+    ``raw`` is ``host:port`` or ``http(s)://host:port``; the empty string
+    (or whitespace) clears the proxy and restores a direct connection.
+    Returns the normalized value that was saved.
+    """
+    normalized = normalize_web_proxy(raw)
+    if normalized is None:
+        raise ValueError(
+            "not a valid proxy (use host:port or http://host:port, port 1-65535): "
+            f"{raw!r}"
+        )
+
+    def _set(config: Config) -> str:
+        config.web_proxy = normalized
+        return normalized
+
+    path = config_file()
+    with locked_file(lock_path_for(path)):
+        config = Config.from_dict(read_json_unlocked(path)) if path.exists() else Config.default()
+        result = _set(config)
+        atomic_write_json_unlocked(path, config.to_dict())
+    return result
+
+
 def refresh_web_sources_now(
     profile_name: str | None = None,
     *,
@@ -462,6 +501,7 @@ def refresh_web_sources_now(
         dry_run=dry_run,
         force_refresh=not dry_run,
         cancelled=cancelled,
+        proxy=config.web_proxy,
     )
 
 
@@ -1179,6 +1219,7 @@ def _switch_once_with_state(
         working_directory,
         dry_run=dry_run,
         cancelled=cancelled,
+        proxy=cfg.web_proxy,
     )
     index = None if dry_run else LibraryIndex(working_directory)
     selection = selection_scope.begin(index)

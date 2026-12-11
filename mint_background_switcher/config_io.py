@@ -94,9 +94,9 @@ def load_export(source: Path) -> Config:
 def import_settings(source: Path, destination: Path | None = None) -> Config:
     """Validate ``source`` and atomically replace the settings at ``destination``.
 
-    This is a full restore: every profile, the active profile, and the working
-    directory are replaced by the imported values. On any validation failure the
-    destination is left byte-for-byte unchanged.
+    This is a full restore: every profile, the active profile, the working
+    directory, and the web proxy are replaced by the imported values. On any
+    validation failure the destination is left byte-for-byte unchanged.
     """
     destination = Path(destination).expanduser() if destination is not None else config_file()
     imported = load_export(source)
@@ -113,8 +113,9 @@ def reset_to_defaults(destination: Path | None = None) -> tuple[Config, Config |
 
     The reset restores the built-in default values for every option as a single
     new ``Default`` profile — the same profile a fresh ``init`` creates. The
-    working-folder setting is preserved, because it points at generated files
-    and moving it is a deliberate Storage operation with its own confirmation.
+    working-folder and web-proxy settings are preserved, because they point at
+    the machine's environment rather than picture content: moving the working
+    folder is a deliberate Storage operation with its own confirmation.
     The rotation state file is not touched. The previous config is returned
     alongside the new one; when no readable config exists, ``previous`` is
     ``None``. On any failure the destination is left byte-for-byte unchanged.
@@ -132,6 +133,7 @@ def reset_to_defaults(destination: Path | None = None) -> tuple[Config, Config |
                 previous = None
         fresh = Config.default()
         fresh.working_directory = previous.working_directory if previous is not None else None
+        fresh.web_proxy = previous.web_proxy if previous is not None else ""
         fresh._loaded_working_directory = fresh.working_directory
         atomic_write_json_unlocked(destination, fresh.to_dict())
     return fresh, previous

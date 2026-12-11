@@ -326,8 +326,9 @@ def test_existing_collection_can_expand_past_already_discovered_provider_ids(mon
     ]
     discovered_counts = []
 
-    def discover(_collection, count, *, opener, cancelled):
+    def discover(_collection, count, *, opener, cancelled, proxy=""):
         assert cancelled is None
+        assert proxy == ""  # no proxy passed: direct connection
         discovered_counts.append(count)
         return assets[:count]
 

@@ -419,6 +419,9 @@ def test_profile_context_stays_visible_on_every_settings_page(monkeypatch, tmp_p
                 app.storage_scope_label,
                 app.working_directory_entry,
                 app.working_use_button,
+                app.web_proxy_entry,
+                app.web_proxy_apply_button,
+                app.web_proxy_status_label,
                 app.export_settings_button,
                 app.import_settings_button,
                 app.backup_status_label,
@@ -5058,8 +5061,9 @@ def test_public_collection_download_runs_off_tk_thread_and_adds_saved_source(mon
     started = threading.Event()
     messages = []
 
-    def delayed_download(slug, destination, count, *, cancelled, progress):
+    def delayed_download(slug, destination, count, *, cancelled, progress, proxy=""):
         assert slug == "nasa-space"
+        assert proxy == ""  # no proxy saved: direct connection
         assert count == 10
         destination = Path(destination)
         started.set()
@@ -5148,7 +5152,7 @@ def test_public_collection_close_requests_cancellation_and_waits_for_worker(monk
     started = threading.Event()
     messages = []
 
-    def cancellable_download(_slug, _destination, _count, *, cancelled, progress):
+    def cancellable_download(_slug, _destination, _count, *, cancelled, progress, proxy=""):
         started.set()
         progress(0, 10, "Searching collection...")
         deadline = time.monotonic() + 2
@@ -5180,6 +5184,45 @@ def test_public_collection_close_requests_cancellation_and_waits_for_worker(monk
         assert "cancelled" in app.collections_status_var.get().lower()
     finally:
         app.destroy()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_public_collection_download_uses_saved_web_proxy(monkeypatch, tmp_path):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("MBS_INSTALL_ROOT", str(tmp_path / "managed"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    proxies: list[str] = []
+    errors = []
+
+    def recording_download(_slug, _destination, _count, *, cancelled, progress, proxy=""):
+        proxies.append(proxy)
+        raise settings_ui.public_collections.CollectionDownloadError("stopped by the test")
+
+    monkeypatch.setattr(settings_ui.public_collections, "download_public_collection", recording_download)
+    monkeypatch.setattr(
+        settings_ui.messagebox,
+        "showerror",
+        lambda title, message, **kwargs: errors.append((title, message)),
+    )
+    app = settings_ui.SettingsApp()
+    try:
+        app.web_proxy_var.set("127.0.0.1:3128")
+        app._apply_web_proxy()
+        assert app.config_data.web_proxy == "http://127.0.0.1:3128"
+        app.collections_count_var.set(10)
+        app.collections_root_var.set(str(tmp_path / "Public Collections"))
+        app._download_public_collection()
+        _pump_until(app, lambda: bool(proxies) and not app._collection_busy)
+        # the download worker routes through the proxy saved on the Storage page
+        assert proxies == ["http://127.0.0.1:3128"]
+        assert errors and errors[-1][0] == "Collection download failed"
+    finally:
+        import gc
+
+        app.destroy()
+        del app
+        gc.collect()
 
 
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
@@ -6088,7 +6131,7 @@ def test_reset_to_defaults_replaces_config_and_refreshes_editor(monkeypatch, tmp
         assert app.working_directory_var.get() == "/working/reset"
         assert app.backup_status_var.get() == "Settings reset to the factory defaults."
         assert app.status_var.get().startswith("Settings reset to the factory defaults")
-        assert "working-folder setting was kept" in app.status_var.get()
+        assert "working-folder and web-proxy settings were kept" in app.status_var.get()
     finally:
         app.destroy()
 
@@ -6123,7 +6166,7 @@ def test_reset_to_defaults_confirm_dialog_describes_full_replacement(monkeypatch
         assert title == "Reset settings to defaults"
         assert "Replace ALL 2 profiles" in message
         assert "factory default profile" in message
-        assert "working-folder setting is kept" in message
+        assert "working-folder and web-proxy settings are kept" in message
         assert "Export a backup first" in message
         before_bytes = config_path.read_bytes()
         assert before_bytes == json.dumps(current.to_dict()).encode("utf-8")

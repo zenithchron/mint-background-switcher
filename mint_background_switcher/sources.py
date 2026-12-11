@@ -152,6 +152,39 @@ def validate_web_url(raw: Any) -> str | None:
     return url
 
 
+def normalize_web_proxy(raw: Any) -> str | None:
+    """Normalize and validate the optional web proxy setting.
+
+    Accepts ``host:port`` or ``http(s)://host:port`` and returns the
+    canonical ``http(s)://host:port`` form (a bare ``host:port`` defaults
+    to the ``http`` scheme). The empty string is valid and means "direct
+    connection". Surrounding whitespace, including a pasted line ending, is
+    ignored. Returns None for anything unusable: missing or invalid port,
+    unknown scheme, credentials, a path, IPv6 literals, or whitespace or
+    control characters inside the address.
+    """
+    if not isinstance(raw, str):
+        return None
+    value = raw.strip()
+    if not value:
+        return ""
+    if len(value) > 255 or any(ch.isspace() or ord(ch) < 0x20 for ch in value):
+        return None
+    url = value
+    scheme = "http"
+    if "://" in value:
+        scheme, _, url = value.partition("://")
+        scheme = scheme.lower()
+        if scheme not in ("http", "https"):
+            return None
+    hostname, sep, port = url.rpartition(":")
+    if not sep or not port.isdigit() or not (1 <= int(port) <= 65535):
+        return None
+    if not hostname or len(hostname) > 253 or not _HOSTNAME_RE.fullmatch(hostname):
+        return None
+    return f"{scheme}://{hostname.lower()}:{port}"
+
+
 def coerce_web_sources(value: Any) -> list[dict[str, str]]:
     """Normalize a config ``web_sources`` list: validate, de-dupe, bound count."""
     if not isinstance(value, list):
@@ -426,10 +459,16 @@ def _describe_error(exc: Exception, url: str) -> str:
     return f"{reason} ({url})"
 
 
-def _fetch_url(url: str, max_bytes: int = WEB_SOURCE_MAX_DOWNLOAD_BYTES) -> bytes:
+def _fetch_url(url: str, max_bytes: int = WEB_SOURCE_MAX_DOWNLOAD_BYTES, proxy: str = "") -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        response = urllib.request.urlopen(request, timeout=WEB_SOURCE_TIMEOUT_SECONDS)
+        if proxy:
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+            )
+            response = opener.open(request, timeout=WEB_SOURCE_TIMEOUT_SECONDS)
+        else:
+            response = urllib.request.urlopen(request, timeout=WEB_SOURCE_TIMEOUT_SECONDS)
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise WebSourceFetchError(_describe_error(exc, url)) from exc
     chunks: list[bytes] = []
@@ -678,6 +717,7 @@ def _refresh_feed_entry(
     refresh_window: float,
     cancelled: Callable[[], bool] | None,
     fetcher: Callable[[str], bytes],
+    feed_fetcher: Callable[[str], bytes] | None = None,
 ) -> WebSourceStatus:
     """Resolve one RSS/Atom feed entry to cached images. Never raises."""
     sidecar = _feed_sidecar_path(cache_dir, feed_url)
@@ -693,11 +733,8 @@ def _refresh_feed_entry(
             return WebSourceStatus(feed_url, "cached", detail=f"{len(cached_files)} image(s) cached")
     if cancelled is not None and cancelled():
         raise WebSourceCancelled(f"cancelled before refreshing {feed_url}")
-    feed_fetcher: Callable[[str], bytes]
-    if fetcher is _fetch_url:
+    if feed_fetcher is None:
         feed_fetcher = lambda url: _fetch_url(url, FEED_MAX_DOWNLOAD_BYTES)
-    else:
-        feed_fetcher = fetcher
     try:
         feed_bytes = feed_fetcher(feed_url)
     except Exception as exc:
@@ -749,6 +786,7 @@ def refresh_web_sources(
     cancelled: Callable[[], bool] | None = None,
     fetch: Callable[[str], bytes] | None = None,
     now: float | None = None,
+    proxy: str = "",
 ) -> list[WebSourceStatus]:
     """Resolve each configured web source to a cached local image.
 
@@ -759,10 +797,21 @@ def refresh_web_sources(
 
     ``dry_run`` reports cache state without any network access or file
     changes. ``force_refresh`` ignores the 24-hour freshness window.
+    ``proxy`` is a normalized proxy URL (see ``normalize_web_proxy``): when
+    set, every download routes through it; when empty, the historic direct
+    connection is used.
     """
     entries = profile.web_sources
     cache_dir = web_source_cache_dir(Path(working_directory))
-    fetcher = fetch or _fetch_url
+    if fetch is not None:
+        fetcher = fetch
+        feed_fetcher: Callable[[str], bytes] | None = fetch
+    elif proxy:
+        fetcher = lambda url: _fetch_url(url, WEB_SOURCE_MAX_DOWNLOAD_BYTES, proxy=proxy)
+        feed_fetcher = lambda url: _fetch_url(url, FEED_MAX_DOWNLOAD_BYTES, proxy=proxy)
+    else:
+        fetcher = _fetch_url
+        feed_fetcher = None
     current = time.time() if now is None else now
     refresh_window = WEB_SOURCE_REFRESH_HOURS * 3600.0
     results: list[WebSourceStatus] = []
@@ -779,6 +828,7 @@ def refresh_web_sources(
                     refresh_window=refresh_window,
                     cancelled=cancelled,
                     fetcher=fetcher,
+                    feed_fetcher=feed_fetcher,
                 )
             )
             continue

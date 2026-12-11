@@ -262,7 +262,8 @@ def _autostart_section() -> dict:
 
 
 def _cache_section() -> dict:
-    working = configured_working_directory(load_config())
+    cfg = load_config()
+    working = configured_working_directory(cfg)
     stats = web_source_cache_stats(web_source_cache_dir(working))
     return {
         "directory": stats.cache_dir,
@@ -272,6 +273,7 @@ def _cache_section() -> dict:
         "sidecar_bytes": stats.sidecar_bytes,
         "temp_file_count": stats.temp_file_count,
         "temp_file_bytes": stats.temp_file_bytes,
+        "web_proxy": cfg.web_proxy,
     }
 
 
@@ -502,6 +504,7 @@ def render_report(report: dict) -> str:
         add(f"- Pictures: {cache.get('picture_count', 0)} ({_bytes_label(cache.get('picture_bytes'))})")
         add(f"- Feed records: {cache.get('sidecar_count', 0)} ({_bytes_label(cache.get('sidecar_bytes'))})")
         add(f"- Interrupted downloads: {cache.get('temp_file_count', 0)} ({_bytes_label(cache.get('temp_file_bytes'))})")
+        add(f"- Web proxy: {cache.get('web_proxy') or 'none (direct connection)'}")
         add("")
     else:
         _header(lines, "Web source cache")

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .paths import config_file, xdg_config_dir
-from .sources import MAX_WEB_SOURCES, coerce_web_sources
+from .sources import MAX_WEB_SOURCES, coerce_web_sources, normalize_web_proxy
 from .overlays import (
     DEFAULT_OVERLAY_CALENDAR_POSITION,
     OVERLAY_CALENDAR_POSITIONS,
@@ -296,6 +296,16 @@ def _coerce_overlay_calendar_position(value: Any) -> str:
     if isinstance(value, str) and value in OVERLAY_CALENDAR_POSITIONS:
         return value
     return DEFAULT_OVERLAY_CALENDAR_POSITION
+
+
+def _coerce_web_proxy(value: Any) -> str:
+    """Normalize a saved web proxy, falling back to a direct connection."""
+    if value is None:
+        return ""
+    if isinstance(value, str) and not value.strip():
+        return ""
+    normalized = normalize_web_proxy(value)
+    return normalized if normalized is not None else ""
 
 
 def _coerce_night_time(value: Any, default: str) -> str:
@@ -840,6 +850,10 @@ class Config:
     active_profile: str = "Default"
     profiles: dict[str, Profile] = field(default_factory=dict)
     working_directory: str | None = None
+    # Optional proxy for web picture sources and Public Collections
+    # downloads, in canonical ``http(s)://host:port`` form; empty = direct
+    # connection. Application scope: shared by every profile.
+    web_proxy: str = ""
     _loaded_working_directory: str | None = field(default=None, init=False, repr=False, compare=False)
 
     @classmethod
@@ -880,7 +894,12 @@ class Config:
             if isinstance(working_directory_raw, str) and working_directory_raw.strip()
             else None
         )
-        config = cls(active_profile=active, profiles=profiles, working_directory=working_directory)
+        config = cls(
+            active_profile=active,
+            profiles=profiles,
+            working_directory=working_directory,
+            web_proxy=_coerce_web_proxy(data.get("web_proxy")),
+        )
         config._loaded_working_directory = working_directory
         return config
 
@@ -889,6 +908,7 @@ class Config:
             "version": CONFIG_VERSION,
             "active_profile": self.active_profile,
             "working_directory": self.working_directory,
+            "web_proxy": self.web_proxy,
             "profiles": {name: profile.to_dict() for name, profile in self.profiles.items()},
         }
 

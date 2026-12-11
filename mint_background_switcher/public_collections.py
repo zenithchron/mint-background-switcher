@@ -18,7 +18,7 @@ from pathlib import Path
 import re
 from typing import Any
 from urllib.parse import quote, urlencode, urljoin, urlparse
-from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener, urlopen
 from uuid import uuid4
 
 from PIL import Image
@@ -194,15 +194,31 @@ _METADATA_URL_OPENER = build_opener(_AllowlistedRedirectHandler(_ALLOWED_METADAT
 _IMAGE_URL_OPENER = build_opener(_AllowlistedRedirectHandler(_ALLOWED_IMAGE_HOSTS)).open
 
 
+def _safe_opener_for(allowed_hosts: frozenset[str], proxy: str = ""):
+    """Redirect-guarded opener for collection downloads.
+
+    With ``proxy`` set, every request (metadata, images, and any redirect
+    follow) routes through it; the host allowlist keeps checking each hop.
+    """
+    if proxy:
+        return build_opener(
+            _AllowlistedRedirectHandler(allowed_hosts),
+            ProxyHandler({"http": proxy, "https": proxy}),
+        ).open
+    if allowed_hosts == _ALLOWED_METADATA_HOSTS:
+        return _METADATA_URL_OPENER
+    return _IMAGE_URL_OPENER
+
+
 def _open_request(
     opener: Callable[..., Any],
     request: Request,
     *,
     allowed_hosts: frozenset[str],
+    proxy: str = "",
 ) -> Any:
     if opener is urlopen:
-        safe_opener = _METADATA_URL_OPENER if allowed_hosts == _ALLOWED_METADATA_HOSTS else _IMAGE_URL_OPENER
-        return safe_opener(request, timeout=NETWORK_TIMEOUT_SECONDS)
+        return _safe_opener_for(allowed_hosts, proxy)(request, timeout=NETWORK_TIMEOUT_SECONDS)
     return opener(request, timeout=NETWORK_TIMEOUT_SECONDS)
 
 
@@ -272,12 +288,13 @@ def _get_json(
     opener: Callable[..., Any],
     require_object: bool = True,
     cancelled: Callable[[], bool] | None = None,
+    proxy: str = "",
 ) -> Any:
     _require_https_host(url, _ALLOWED_METADATA_HOSTS, subject="Collection metadata")
     request = Request(url, headers={"Accept": "application/json", "User-Agent": _USER_AGENT})
     try:
         _check_cancelled(cancelled)
-        with _open_request(opener, request, allowed_hosts=_ALLOWED_METADATA_HOSTS) as response:
+        with _open_request(opener, request, allowed_hosts=_ALLOWED_METADATA_HOSTS, proxy=proxy) as response:
             final_url = response.geturl()
             _require_https_host(final_url, _ALLOWED_METADATA_HOSTS, subject="Collection metadata redirect")
             payload = _response_bytes(response, maximum=MAX_METADATA_BYTES, subject="Collection metadata")
@@ -312,6 +329,7 @@ def _discover_wikimedia(
     *,
     opener: Callable[..., Any] = urlopen,
     cancelled: Callable[[], bool] | None = None,
+    proxy: str = "",
 ) -> list[CollectionAsset]:
     base_url = "https://commons.wikimedia.org/w/api.php"
     params = {
@@ -334,6 +352,7 @@ def _discover_wikimedia(
             f"{base_url}?{urlencode({**params, **continuation})}",
             opener=opener,
             cancelled=cancelled,
+            proxy=proxy,
         )
         pages = data.get("query", {}).get("pages", [])
         if isinstance(pages, dict):
@@ -426,6 +445,7 @@ def _discover_nasa(
     *,
     opener: Callable[..., Any] = urlopen,
     cancelled: Callable[[], bool] | None = None,
+    proxy: str = "",
 ) -> list[CollectionAsset]:
     assets: list[CollectionAsset] = []
     seen: set[str] = set()
@@ -433,7 +453,7 @@ def _discover_nasa(
         search_url = "https://images-api.nasa.gov/search?" + urlencode(
             {"q": query, "media_type": "image", "page_size": 100}
         )
-        data = _get_json(search_url, opener=opener, cancelled=cancelled)
+        data = _get_json(search_url, opener=opener, cancelled=cancelled, proxy=proxy)
         items = data.get("collection", {}).get("items", [])
         if not isinstance(items, list):
             continue
@@ -463,6 +483,7 @@ def _discover_nasa(
                 opener=opener,
                 require_object=False,
                 cancelled=cancelled,
+                proxy=proxy,
             )
             if isinstance(manifest, dict):
                 manifest_items = manifest.get("collection", {}).get("items", [])
@@ -501,11 +522,12 @@ def _discover_assets(
     *,
     opener: Callable[..., Any],
     cancelled: Callable[[], bool] | None = None,
+    proxy: str = "",
 ) -> list[CollectionAsset]:
     if collection.provider == "NASA":
-        return _discover_nasa(collection, count, opener=opener, cancelled=cancelled)
+        return _discover_nasa(collection, count, opener=opener, cancelled=cancelled, proxy=proxy)
     if collection.provider == "Wikimedia Commons":
-        return _discover_wikimedia(collection, count, opener=opener, cancelled=cancelled)
+        return _discover_wikimedia(collection, count, opener=opener, cancelled=cancelled, proxy=proxy)
     raise CollectionDownloadError(f"Collection provider is not supported: {collection.provider}")
 
 
@@ -543,6 +565,7 @@ def _download_asset(
     *,
     opener: Callable[..., Any],
     cancelled: Callable[[], bool] | None,
+    proxy: str = "",
 ) -> tuple[Path, str, tuple[int, int]]:
     _require_https_host(asset.download_url, _ALLOWED_IMAGE_HOSTS, subject="Collection image")
     target = destination / _safe_filename(asset)
@@ -551,7 +574,7 @@ def _download_asset(
     temporary = destination / f".{target.name}.{uuid4().hex}.part"
     request = Request(asset.download_url, headers={"Accept": "image/*", "User-Agent": _USER_AGENT})
     try:
-        with _open_request(opener, request, allowed_hosts=_ALLOWED_IMAGE_HOSTS) as response:
+        with _open_request(opener, request, allowed_hosts=_ALLOWED_IMAGE_HOSTS, proxy=proxy) as response:
             _require_https_host(response.geturl(), _ALLOWED_IMAGE_HOSTS, subject="Collection image redirect")
             _stream_image_response(response, temporary, cancelled=cancelled)
         _check_cancelled(cancelled)
@@ -659,8 +682,15 @@ def download_public_collection(
     opener: Callable[..., Any] = urlopen,
     cancelled: Callable[[], bool] | None = None,
     progress: Callable[[int, int, str], None] | None = None,
+    proxy: str = "",
 ) -> CollectionDownloadResult:
-    """Download up to ``count`` licensed images and atomically update provenance."""
+    """Download up to ``count`` licensed images and atomically update provenance.
+
+    ``proxy`` is a normalized proxy URL (see ``normalize_web_proxy``): when
+    set, the metadata search and every image download route through it; when
+    empty, the historic direct connection is used. The provider host
+    allowlists still check every hop.
+    """
 
     collection = collection_by_slug(slug)
     try:
@@ -733,6 +763,7 @@ def download_public_collection(
             discovery_count,
             opener=opener,
             cancelled=cancelled,
+            proxy=proxy,
         )
         if not assets and not selected_paths:
             raise CollectionDownloadError("No eligible CC0, public-domain, or NASA images were returned")
@@ -749,6 +780,7 @@ def download_public_collection(
                     destination_path,
                     opener=opener,
                     cancelled=cancelled,
+                    proxy=proxy,
                 )
             except CollectionDownloadCancelled:
                 raise

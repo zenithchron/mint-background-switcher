@@ -23,7 +23,8 @@ Mint Background Switcher is a Linux Mint/Cinnamon wallpaper switcher for multi-m
 - Configurable Postcard layouts with 1–100 bare native-aspect photos, a Small-to-Large size slider, randomized placement/stacking, optional random tilt, optional photo captions, twelve selectable solid or procedurally textured backgrounds, and optional virtual-desktop spanning.
 - Configurable Polaroid layouts with 1–100 native-aspect prints, a larger Small-to-Large size slider, randomized placement/stacking, optional random tilt, optional photo captions, twelve selectable solid or locally generated textured backgrounds, and optional virtual-desktop spanning that permits monitor-boundary crossing and edge clipping.
 - Selectable, validated working-file storage for generated wallpapers and the image-library index.
-- Full **settings import / export** under **Settings → Storage → Import / Export / Reset** (and via the `export` / `import` / `reset-defaults` CLI commands): export every profile, folder, and per-profile option to a JSON file, restore a previous export with a single confirmed step, or reset everything to the factory default profile — the working-folder setting is kept; invalid import files are rejected without touching the current settings.
+- Full **settings import / export** under **Settings → Storage → Import / Export / Reset** (and via the `export` / `import` / `reset-defaults` CLI commands): export every profile, folder, and per-profile option to a JSON file, restore a previous export with a single confirmed step, or reset everything to the factory default profile — the working-folder and web-proxy settings are kept; invalid import files are rejected without touching the current settings.
+- Optional **web proxy** for web picture sources and Public Collections downloads under **Settings → Storage → Web proxy** (or `web-proxy show | set | clear`): `host:port` or `http(s)://host:port`, saved for every profile; empty keeps the direct connection.
 - Cached SQLite discovery and database-backed no-repeat rotation for very large local libraries.
 - User-triggered managed updates from Settings with versioned per-user installs, atomic activation, restart, and rollback.
 - Optional tray menu for quick actions.
@@ -58,6 +59,10 @@ Mint Background Switcher is a Linux Mint/Cinnamon wallpaper switcher for multi-m
 The Settings redesign is being delivered in independently verified increments. See the [product roadmap](ROADMAP.md) and [Settings UI redesign plan](docs/plans/settings-ui-redesign.md) for the implemented and planned work.
 
 ## Change log
+
+### 0.2.53 - 2026-12-11
+
+**Web proxy** (roadmap section 7 "proxy support"): **Settings → Storage** gains a **Web proxy (optional)** section. Enter `host:port` or `http(s)://host:port` and press **Apply Proxy**; the address is validated and saved for every profile, and web picture sources (images and RSS/Atom feeds) and Public Collections downloads then route through it, with the provider host allowlist still checked on every redirect. An empty field keeps the direct connection exactly as before (including any `http_proxy`/`https_proxy` environment variables). Credentials, paths, and IPv6 literals are rejected. The terminal equivalent is `mint-background-switcher web-proxy show | set PROXY | clear`. **Reset to Defaults** keeps the proxy, **Import Settings** applies the one in the export, and the diagnostics report lists it. Package version bumped to `0.2.53`.
 
 ### 0.2.52 - 2026-12-06
 
@@ -576,6 +581,16 @@ To use the tray as the login entry instead of safe-start, toggle **Start at logi
 ./scripts/mint-background-switcher autostart --enable --tray --delay-seconds 90
 ```
 
+## Web proxy
+
+If your network reaches the internet only through an HTTP proxy, open **Settings → Storage → Web proxy (optional)**, enter the proxy address as `host:port` or `http(s)://host:port` (for example `http://127.0.0.1:8080`), and press **Apply Proxy**. The address is checked before it is saved, and it applies to every profile. Web picture sources (images and RSS/Atom feeds) and Public Collections downloads then go through the proxy; the provider host allowlist is still checked on every redirect. Clear the field and press **Apply Proxy** to return to a direct connection. With no proxy set, downloads behave exactly as before, including any `http_proxy`/`https_proxy` environment variables. Proxy user names and passwords are not supported, and update checks do not use this setting.
+
+```bash
+mint-background-switcher web-proxy show                 # print the current setting as JSON
+mint-background-switcher web-proxy set 127.0.0.1:8080   # validate, normalize, and save
+mint-background-switcher web-proxy clear                # back to a direct connection
+```
+
 ## Managed updates and rollback
 
 Managed updates are strictly user-triggered. Settings does not check, download, or install releases in the background. Choose **Check for Updates...**; if a newer stable release exists, Settings shows both versions and asks before downloading. A network or validation failure is reported as an error and is never presented as “up to date.”
@@ -662,6 +677,9 @@ mint-background-switcher cached-pictures
 
 # Print web source cache statistics as JSON (pictures, feed records, temp files, byte totals)
 mint-background-switcher cache info
+
+# Route web sources and Public Collections downloads through a proxy (`web-proxy clear` = direct)
+mint-background-switcher web-proxy set 127.0.0.1:8080
 
 # Generate a read-only diagnostics report (troubleshooting; safe to share)
 mint-background-switcher diagnostics

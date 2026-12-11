@@ -77,7 +77,8 @@ Sources page (per profile):
   entries). Pictures are downloaded into the shared cache, refreshed at
   most every 24 hours, and then join the pool exactly like local
   folders. Cached Pictures... browses the cache; the Storage page can
-  clear it.
+  clear it. When a web proxy is set on the Storage page, these
+  downloads (and Public Collections) route through it.
 
 Sources are always read-only: MBS never writes into your folders. A
 mounted folder that stops answering shows as Unresponsive; that profile
@@ -228,14 +229,20 @@ Storage page (shared by every profile):
   and the web source cache live (default: ~/.cache/
   mint-background-switcher). Source pictures always stay in their
   original folders.
+- Web proxy (optional): route web picture sources and Public
+  Collections downloads through a proxy, for example
+  http://127.0.0.1:8080 or host:port. Leave it empty for a direct
+  connection; Apply Proxy validates and saves it for every profile.
+  From the terminal: mint-background-switcher web-proxy show |
+  set PROXY | clear.
 - Import / Export: export every profile, folder, and per-profile
   option to a versioned JSON file; import validates the file first,
   confirms the full replacement, and applies it immediately.
   From the terminal: mint-background-switcher export [file] and
   mint-background-switcher import file --dry-run.
 - Reset to Defaults: replace every profile with the factory default
-  profile (the working-folder setting is kept; the rotation state is
-  untouched).
+  profile (the working-folder and web-proxy settings are kept; the
+  rotation state is untouched).
 - Save Wallpaper (bottom bar): save a copy of the currently composed
   background to a folder you choose.
 
@@ -318,6 +325,11 @@ Common situations and their fixes:
   (Updates & About: Start at login) or the tray menu.
 - Hotkeys do nothing: open Rotation & Shortcuts and press Register
   hotkeys; Cinnamon must be running for hotkeys to register.
+- Web sources or Public Collections cannot download behind a proxy:
+  check the proxy address on the Storage page (Web proxy, Apply
+  Proxy); a wrong or unreachable proxy fails the download while the
+  last cached pictures keep rotating. Clearing the proxy restores a
+  direct connection.
 - An update caused a problem: Updates & About: Roll Back..., or run
   mint-background-switcher rescue from a terminal to disable MBS and
   reset the Cinnamon wallpaper/session settings it manages.

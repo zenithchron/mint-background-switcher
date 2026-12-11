@@ -77,6 +77,7 @@ from .service import (
     refresh_web_sources_now,
     remove_excluded_images,
     save_current_wallpaper,
+    set_web_proxy,
     switch_once,
     compute_shuffled_assignments,
 )
@@ -87,6 +88,7 @@ from .sources import (
     CachedPicture,
     all_web_source_entries,
     list_cached_pictures,
+    normalize_web_proxy,
     validate_web_url,
     web_source_cached_count,
     web_source_cache_dir,
@@ -187,6 +189,18 @@ def _active_working_directory_status(path: str | Path) -> str:
         right = WORKING_DIRECTORY_STATUS_PATH_LIMIT - left - 3
         display = f"{display[:left]}...{display[-right:]}"
     return f"Active: {display} - source images remain in their original folders."
+
+
+def _web_proxy_status_text(proxy: str) -> str:
+    """Describe the web proxy state without letting long input resize Settings."""
+
+    value = (proxy or "").strip()
+    if not value:
+        return "No proxy set - web downloads use a direct connection."
+    normalized = normalize_web_proxy(value)
+    if normalized is None:
+        return "Invalid proxy address. Use host:port or http://host:port (port 1-65535)."
+    return f"Active: {normalized} - web picture sources and collection downloads route through it."
 
 
 def _current_picture_path(path: str | Path) -> Path:
@@ -770,6 +784,8 @@ class SettingsApp(tk.Tk):
         working_directory = configured_working_directory(self.config_data)
         self.working_directory_var = tk.StringVar(value=str(working_directory))
         self.working_status_var = tk.StringVar(value=_active_working_directory_status(working_directory))
+        self.web_proxy_var = tk.StringVar(value=str(getattr(self.config_data, "web_proxy", "") or ""))
+        self.web_proxy_status_var = tk.StringVar(value=_web_proxy_status_text(self.web_proxy_var.get()))
         self.backup_status_var = tk.StringVar(value="No export, import, or reset done yet in this session.")
         self.unsaved_var = tk.StringVar(value="")
         self._loaded_profile: Profile | None = None
@@ -1907,6 +1923,40 @@ class SettingsApp(tk.Tk):
             pady=(6, 0),
         )
         self.working_frame.columnconfigure(1, weight=1)
+
+        self.proxy_frame = ttk.LabelFrame(self.storage_tab, text="Web proxy (optional)", padding=(8, 8))
+        self.proxy_frame.pack(fill=tk.X, pady=(8, 0))
+        ttk.Label(
+            self.proxy_frame,
+            text=(
+                "Route web picture sources and Public Collections downloads through a "
+                "proxy, for example http://127.0.0.1:8080. Leave empty for a direct connection."
+            ),
+            justify=tk.LEFT,
+            wraplength=760,
+        ).grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 6))
+        ttk.Label(self.proxy_frame, text="Proxy address:").grid(row=1, column=0, sticky="w")
+        self.web_proxy_entry = ttk.Entry(
+            self.proxy_frame,
+            textvariable=self.web_proxy_var,
+            width=32,
+        )
+        self.web_proxy_entry.grid(row=1, column=1, sticky="ew", padx=6)
+        self.web_proxy_apply_button = ttk.Button(
+            self.proxy_frame,
+            text="Apply Proxy",
+            command=self._apply_web_proxy,
+        )
+        self.web_proxy_apply_button.grid(row=1, column=2, padx=(2, 0))
+        self.web_proxy_status_label = ttk.Label(
+            self.proxy_frame,
+            textvariable=self.web_proxy_status_var,
+            anchor="w",
+            justify=tk.LEFT,
+            wraplength=760,
+        )
+        self.web_proxy_status_label.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        self.proxy_frame.columnconfigure(1, weight=1)
 
         self.backup_frame = ttk.LabelFrame(self.storage_tab, text="Import / Export / Reset", padding=(8, 8))
         self.backup_frame.pack(fill=tk.X, pady=(8, 0))
@@ -3337,12 +3387,14 @@ class SettingsApp(tk.Tk):
 
         def run() -> None:
             try:
+                proxy = load_config(create=False).web_proxy
                 result = public_collections.download_public_collection(
                     collection.slug,
                     destination,
                     count,
                     cancelled=self._collection_cancel.is_set,
                     progress=progress,
+                    proxy=proxy,
                 )
             except Exception as exc:
                 self._operation_results.put(("collection-done", None, exc))
@@ -3985,6 +4037,33 @@ class SettingsApp(tk.Tk):
         # so worker-busy changes keep it disabled while an operation runs.
         self._refresh_unsaved_indicator()
 
+    def _apply_web_proxy(self) -> None:
+        """Validate and save the web proxy setting (application scope)."""
+
+        raw = self.web_proxy_var.get()
+        normalized = normalize_web_proxy(raw)
+        if normalized is None:
+            self.web_proxy_status_var.set(
+                "Invalid proxy address. Use host:port or http://host:port (port 1-65535)."
+            )
+            self._set_status("The proxy address is invalid; nothing was saved.")
+            return
+        try:
+            saved = set_web_proxy(raw)
+        except Exception as exc:
+            self.web_proxy_status_var.set("Could not save the proxy setting.")
+            messagebox.showerror("Could not save the web proxy", str(exc), parent=self)
+            return
+        self.web_proxy_var.set(saved)
+        # Keep the in-memory config in step so a later profile save writes the
+        # new proxy back unchanged, without reloading the rest of config_data.
+        self.config_data.web_proxy = saved
+        self.web_proxy_status_var.set(_web_proxy_status_text(saved))
+        if saved:
+            self._set_status(f"Web proxy saved: {saved}. Web downloads now route through it.")
+        else:
+            self._set_status("Web proxy cleared; web downloads use a direct connection.")
+
     def _browse_working_directory(self) -> None:
         current = Path(self.working_directory_var.get().strip() or "/").expanduser()
         initial = current if current.is_dir() else current.parent
@@ -4177,6 +4256,8 @@ class SettingsApp(tk.Tk):
         working_directory = configured_working_directory(imported)
         self.working_directory_var.set(str(working_directory))
         self.working_status_var.set(_active_working_directory_status(working_directory))
+        self.web_proxy_var.set(str(imported.web_proxy or ""))
+        self.web_proxy_status_var.set(_web_proxy_status_text(self.web_proxy_var.get()))
         self.backup_status_var.set(f"Imported {count_text} from {source}")
         self._set_status(
             f"Imported {count_text} from {source}. "
@@ -4193,8 +4274,9 @@ class SettingsApp(tk.Tk):
             (
                 f"Replace ALL {count_text} with a single factory default profile?\n\n"
                 "This removes every custom profile and restores the built-in default "
-                "values for every option. The working-folder setting is kept. Export a "
-                "backup first if you want to restore the current settings later.\n\n"
+                "values for every option. The working-folder and web-proxy settings "
+                "are kept. Export a backup first if you want to restore the current "
+                "settings later.\n\n"
                 "The background loop picks up the reset settings on its next rotation."
             ),
             parent=self,
@@ -4213,11 +4295,13 @@ class SettingsApp(tk.Tk):
         working_directory = configured_working_directory(reset)
         self.working_directory_var.set(str(working_directory))
         self.working_status_var.set(_active_working_directory_status(working_directory))
+        self.web_proxy_var.set(str(reset.web_proxy or ""))
+        self.web_proxy_status_var.set(_web_proxy_status_text(self.web_proxy_var.get()))
         self.backup_status_var.set("Settings reset to the factory defaults.")
         self._set_status(
             "Settings reset to the factory defaults. "
-            "The working-folder setting was kept; the background loop uses the reset "
-            "settings from its next rotation."
+            "The working-folder and web-proxy settings were kept; the background loop "
+            "uses the reset settings from its next rotation."
         )
 
     def _set_apply_busy(self, busy: bool) -> None:

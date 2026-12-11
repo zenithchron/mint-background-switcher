@@ -3389,10 +3389,12 @@ def test_switch_once_rotates_web_source_images_and_reports_status(monkeypatch, t
         Profile(name="P", web_sources=[{"type": "url", "url": url}]),
     )
 
+    service.set_web_proxy("127.0.0.1:3128")
     calls: dict = {}
 
-    def fake_refresh(profile, working_directory, *, dry_run=False, force_refresh=False, cancelled=None):
+    def fake_refresh(profile, working_directory, *, dry_run=False, force_refresh=False, cancelled=None, proxy=""):
         calls["dry_run"] = dry_run
+        calls["proxy"] = proxy
         return [WebSourceStatus(url=url, status="cached", path=str(web_image))]
 
     monkeypatch.setattr(service, "refresh_web_sources", fake_refresh)
@@ -3402,6 +3404,8 @@ def test_switch_once_rotates_web_source_images_and_reports_status(monkeypatch, t
 
     # a web-only pool rotates the cached web image and reports the source status
     assert calls["dry_run"] is False
+    # the saved web proxy reaches the web source refresh
+    assert calls["proxy"] == "http://127.0.0.1:3128"
     assert result.action == "next"
     assert result.applied is True
     assert result.images == [str(web_image.resolve())]
@@ -3425,9 +3429,11 @@ def test_switch_once_web_source_dry_run_reports_cache_without_network(monkeypatc
     )
 
     dry_flags: list[bool] = []
+    proxies: list[str] = []
 
-    def fake_refresh(profile, working_directory, *, dry_run=False, force_refresh=False, cancelled=None):
+    def fake_refresh(profile, working_directory, *, dry_run=False, force_refresh=False, cancelled=None, proxy=""):
         dry_flags.append(dry_run)
+        proxies.append(proxy)
         return [WebSourceStatus(url=url, status="cached", path=str(web_image))]
 
     monkeypatch.setattr(service, "refresh_web_sources", fake_refresh)
@@ -3436,6 +3442,7 @@ def test_switch_once_web_source_dry_run_reports_cache_without_network(monkeypatc
     result = switch_once("P", dry_run=True, rng=random.Random(1))
 
     assert dry_flags == [True]
+    assert proxies == [""]  # no proxy saved: direct connection
     assert result.action == "next"
     assert result.applied is False
     assert result.web_sources[0]["status"] == "cached"
@@ -3458,7 +3465,7 @@ def test_switch_once_still_rotates_local_folders_when_web_source_fails(monkeypat
         ),
     )
 
-    def fake_refresh(profile, working_directory, *, dry_run=False, force_refresh=False, cancelled=None):
+    def fake_refresh(profile, working_directory, *, dry_run=False, force_refresh=False, cancelled=None, proxy=""):
         return [WebSourceStatus(url=url, status="failed", detail="connection timed out")]
 
     monkeypatch.setattr(service, "refresh_web_sources", fake_refresh)
