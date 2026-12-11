@@ -1924,30 +1924,25 @@ class SettingsApp(tk.Tk):
         )
         self.working_frame.columnconfigure(1, weight=1)
 
-        self.proxy_frame = ttk.LabelFrame(self.storage_tab, text="Web proxy (optional)", padding=(8, 8))
-        self.proxy_frame.pack(fill=tk.X, pady=(8, 0))
-        ttk.Label(
-            self.proxy_frame,
-            text=(
-                "Route web picture sources and Public Collections downloads through a "
-                "proxy, for example http://127.0.0.1:8080. Leave empty for a direct connection."
-            ),
-            justify=tk.LEFT,
-            wraplength=760,
-        ).grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 6))
-        ttk.Label(self.proxy_frame, text="Proxy address:").grid(row=1, column=0, sticky="w")
+        # Two compact rows: the Storage page is one of the tallest Settings
+        # pages and must fit the pinned 944x668 minimum window (CI font metrics
+        # run a few pixels taller than local ones). The format hint lives in the
+        # field label and the status line explains the effect.
+        self.proxy_frame = ttk.LabelFrame(self.storage_tab, text="Web proxy (optional)", padding=(8, 6))
+        self.proxy_frame.pack(fill=tk.X, pady=(6, 0))
+        ttk.Label(self.proxy_frame, text="Proxy address (host:port):").grid(row=0, column=0, sticky="w")
         self.web_proxy_entry = ttk.Entry(
             self.proxy_frame,
             textvariable=self.web_proxy_var,
             width=32,
         )
-        self.web_proxy_entry.grid(row=1, column=1, sticky="ew", padx=6)
+        self.web_proxy_entry.grid(row=0, column=1, sticky="ew", padx=6)
         self.web_proxy_apply_button = ttk.Button(
             self.proxy_frame,
             text="Apply Proxy",
             command=self._apply_web_proxy,
         )
-        self.web_proxy_apply_button.grid(row=1, column=2, padx=(2, 0))
+        self.web_proxy_apply_button.grid(row=0, column=2, padx=(2, 0))
         self.web_proxy_status_label = ttk.Label(
             self.proxy_frame,
             textvariable=self.web_proxy_status_var,
@@ -1955,7 +1950,7 @@ class SettingsApp(tk.Tk):
             justify=tk.LEFT,
             wraplength=760,
         )
-        self.web_proxy_status_label.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        self.web_proxy_status_label.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(4, 0))
         self.proxy_frame.columnconfigure(1, weight=1)
 
         self.backup_frame = ttk.LabelFrame(self.storage_tab, text="Import / Export / Reset", padding=(8, 8))
