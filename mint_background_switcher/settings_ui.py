@@ -1133,11 +1133,11 @@ class SettingsApp(tk.Tk):
         self.web_sources_tree.pack(fill=tk.X)
         web_entry_row = ttk.Frame(web_frame)
         web_entry_row.pack(fill=tk.X)
-        # width=6 keeps the row's minimum demand low enough for the pinned
-        # 944x668 geometry under CI font metrics (clam theme) even with the
-        # Wallhaven button on the row; the entry still expands to fill the
-        # row on normal displays.
-        self.web_url_entry = ttk.Entry(web_entry_row, width=6)
+        # width=1 keeps the row's minimum demand low enough for the pinned
+        # 944x668 geometry under CI font metrics (clam theme) with seven
+        # buttons on the row; the entry is fill=X expand=True so it still
+        # expands to fill the row on every real display.
+        self.web_url_entry = ttk.Entry(web_entry_row, width=1)
         self.web_url_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self.web_add_url_button = ttk.Button(
             web_entry_row, text="Add URL", command=lambda: self._add_web_source_from_entry(WEB_SOURCE_TYPE)
@@ -1148,7 +1148,7 @@ class SettingsApp(tk.Tk):
         )
         self.web_add_feed_button.pack(side=tk.LEFT, padx=(2, 0))
         self.web_add_wallhaven_button = ttk.Button(
-            web_entry_row, text="Add Wallhaven", command=self._add_wallhaven_search
+            web_entry_row, text="Wallhaven", command=self._add_wallhaven_search
         )
         self.web_add_wallhaven_button.pack(side=tk.LEFT, padx=(2, 0))
         self.web_remove_button = ttk.Button(

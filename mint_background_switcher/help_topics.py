@@ -76,8 +76,8 @@ Sources page (per profile):
 - Web picture sources: direct image URLs, RSS/Atom feeds, and Wallhaven
   searches (up to 20 entries). Wallhaven searches use the keyless public
   Wallhaven API — no account or API key — with optional search text, a
-  minimum resolution, a color list, and a sort order (Add Wallhaven on the
-  Sources page; CLI: web-source add-wallhaven). Pictures are downloaded
+  minimum resolution, a color list, and a sort order (Wallhaven button on
+  the Sources page; CLI: web-source add-wallhaven). Pictures are downloaded
   into the shared cache, refreshed at most every 24 hours, and then join
   the pool exactly like local folders. Cached Pictures... browses the
   cache; the Storage page can clear it. When a web proxy is set on the
