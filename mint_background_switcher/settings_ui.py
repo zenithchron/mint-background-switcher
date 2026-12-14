@@ -85,11 +85,15 @@ from .sources import (
     MAX_WEB_SOURCES,
     WEB_FEED_TYPE,
     WEB_SOURCE_TYPE,
+    WEB_WALLHAVEN_TYPE,
     CachedPicture,
     all_web_source_entries,
+    build_wallhaven_search_url,
     list_cached_pictures,
     normalize_web_proxy,
+    validate_wallhaven_url,
     validate_web_url,
+    wallhaven_search_field_errors,
     web_source_cached_count,
     web_source_cache_dir,
 )
@@ -131,7 +135,11 @@ _SOURCE_PICTURE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".bmp"
 
 def _web_source_display_type(kind: str) -> str:
     """Human label for one web source row."""
-    return "Feed" if kind == WEB_FEED_TYPE else "Image URL"
+    if kind == WEB_FEED_TYPE:
+        return "Feed"
+    if kind == WEB_WALLHAVEN_TYPE:
+        return "Wallhaven"
+    return "Image URL"
 
 
 # (display label, stored value) for the calendar overlay corner choice.
@@ -140,6 +148,15 @@ OVERLAY_CALENDAR_POSITION_CHOICES = (
     ("Bottom left", "bottom-left"),
     ("Top right", "top-right"),
     ("Top left", "top-left"),
+)
+# (display label, API value) for the Wallhaven search dialog sort choice.
+WALLHAVEN_SORT_CHOICES = (
+    ("Date added", "date_added"),
+    ("Relevance", "relevance"),
+    ("Views", "views"),
+    ("Favorites", "favorites"),
+    ("Toplist", "toplist"),
+    ("Random", "random"),
 )
 LAYOUT_CHOICES = (
     "shared",
@@ -1096,7 +1113,7 @@ class SettingsApp(tk.Tk):
 
         web_frame = ttk.LabelFrame(
             self.sources_tab,
-            text="Web picture sources — direct image URLs and RSS/Atom picture feeds (http/https), cached in the working folder",
+            text="Web picture sources — direct image URLs, RSS/Atom feeds, and Wallhaven searches (http/https), cached in the working folder",
         )
         web_frame.pack(fill=tk.X)
         self._web_sources_display: list[tuple[str, str]] = []
@@ -1116,10 +1133,11 @@ class SettingsApp(tk.Tk):
         self.web_sources_tree.pack(fill=tk.X)
         web_entry_row = ttk.Frame(web_frame)
         web_entry_row.pack(fill=tk.X)
-        # width=8 keeps the row's minimum demand low enough for the pinned
-        # 944x668 geometry under CI font metrics (clam theme); the entry
-        # still expands to fill the row on normal displays.
-        self.web_url_entry = ttk.Entry(web_entry_row, width=8)
+        # width=6 keeps the row's minimum demand low enough for the pinned
+        # 944x668 geometry under CI font metrics (clam theme) even with the
+        # Wallhaven button on the row; the entry still expands to fill the
+        # row on normal displays.
+        self.web_url_entry = ttk.Entry(web_entry_row, width=6)
         self.web_url_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self.web_add_url_button = ttk.Button(
             web_entry_row, text="Add URL", command=lambda: self._add_web_source_from_entry(WEB_SOURCE_TYPE)
@@ -1129,6 +1147,10 @@ class SettingsApp(tk.Tk):
             web_entry_row, text="Add feed", command=lambda: self._add_web_source_from_entry(WEB_FEED_TYPE)
         )
         self.web_add_feed_button.pack(side=tk.LEFT, padx=(2, 0))
+        self.web_add_wallhaven_button = ttk.Button(
+            web_entry_row, text="Add Wallhaven", command=self._add_wallhaven_search
+        )
+        self.web_add_wallhaven_button.pack(side=tk.LEFT, padx=(2, 0))
         self.web_remove_button = ttk.Button(
             web_entry_row,
             text="Remove Selected",
@@ -3009,11 +3031,19 @@ class SettingsApp(tk.Tk):
                 if url is None:
                     invalid_web_urls.append(str(candidate))
                     continue
+                if kind == WEB_WALLHAVEN_TYPE:
+                    if validate_wallhaven_url(url) is None:
+                        invalid_web_urls.append(str(candidate))
+                        continue
+                    entry_kind = WEB_WALLHAVEN_TYPE
+                elif kind == WEB_FEED_TYPE:
+                    entry_kind = WEB_FEED_TYPE
+                else:
+                    entry_kind = WEB_SOURCE_TYPE
                 if url in seen_web_urls:
                     continue
                 seen_web_urls.add(url)
-                kind = WEB_FEED_TYPE if kind == WEB_FEED_TYPE else WEB_SOURCE_TYPE
-                web_sources.append({"type": kind, "url": url})
+                web_sources.append({"type": entry_kind, "url": url})
             if len(web_sources) > MAX_WEB_SOURCES:
                 raise ValueError(f"A profile can list at most {MAX_WEB_SOURCES} web sources.")
             if invalid_web_urls:
@@ -3608,7 +3638,7 @@ class SettingsApp(tk.Tk):
         if len(existing) >= MAX_WEB_SOURCES:
             messagebox.showerror(
                 "Too many web sources",
-                f"A profile can list at most {MAX_WEB_SOURCES} web sources (image URLs and feeds combined).",
+                f"A profile can list at most {MAX_WEB_SOURCES} web sources (image URLs, feeds, and Wallhaven searches combined).",
                 parent=self,
             )
             return
@@ -3619,6 +3649,108 @@ class SettingsApp(tk.Tk):
         what = "RSS/Atom feed" if is_feed else "web source"
         self._set_status(
             f"Added {what}: {url} — choose Save Profile to keep this profile change."
+        )
+
+    def _choose_wallhaven_search_fields(self) -> dict[str, str] | None:
+        """Modal dialog to build one Wallhaven search; None when cancelled.
+
+        Returns the raw field values (search text, minimum resolution,
+        colors, sorting choice); the caller validates them with the shared
+        sources rules.
+        """
+        selected: dict[str, dict[str, str] | None] = {"value": None}
+
+        dialog = tk.Toplevel(self)
+        dialog.title("Add Wallhaven search")
+        dialog.transient(self)
+        dialog.resizable(False, False)
+
+        q_var = tk.StringVar()
+        atleast_var = tk.StringVar()
+        colors_var = tk.StringVar()
+        sort_var = tk.StringVar(value=WALLHAVEN_SORT_CHOICES[0][0])
+
+        frame = ttk.Frame(dialog, padding=12)
+        frame.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(
+            frame,
+            text="Wallhaven search (keyless public image search). Every filter is optional; "
+            "leave them all empty for the newest wallpapers.",
+        ).pack(anchor="w", pady=(0, 8))
+        ttk.Label(frame, text="Search text (fuzzy tags/keywords):").pack(anchor="w")
+        q_entry = ttk.Entry(frame, textvariable=q_var, width=42)
+        q_entry.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(frame, text="Minimum resolution (WIDTHxHEIGHT):").pack(anchor="w")
+        ttk.Entry(frame, textvariable=atleast_var, width=42).pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(frame, text="Colors (comma-separated, from the Wallhaven palette):").pack(anchor="w")
+        ttk.Entry(frame, textvariable=colors_var, width=42).pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(frame, text="Sort by:").pack(anchor="w")
+        sort_combo = ttk.Combobox(
+            frame,
+            textvariable=sort_var,
+            values=[label for label, _value in WALLHAVEN_SORT_CHOICES],
+            state="readonly",
+            width=30,
+        )
+        sort_combo.pack(fill=tk.X, pady=(0, 10))
+
+        def ok() -> None:
+            sort_value = dict(WALLHAVEN_SORT_CHOICES).get(sort_var.get().strip(), "")
+            selected["value"] = {
+                "q": q_var.get(),
+                "atleast": atleast_var.get(),
+                "colors": colors_var.get(),
+                "sorting": sort_value,
+            }
+            dialog.destroy()
+
+        def cancel() -> None:
+            selected["value"] = None
+            dialog.destroy()
+
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill=tk.X)
+        ttk.Button(buttons, text="Cancel", command=cancel).pack(side=tk.RIGHT, padx=(4, 0))
+        ttk.Button(buttons, text="Add", command=ok).pack(side=tk.RIGHT)
+        dialog.protocol("WM_DELETE_WINDOW", cancel)
+        dialog.grab_set()
+        q_entry.focus_set()
+        dialog.bind("<Return>", lambda _event: ok())
+        dialog.bind("<Escape>", lambda _event: cancel())
+        dialog.wait_window()
+        return selected["value"]
+
+    def _add_wallhaven_search(self) -> None:
+        if self._any_worker_busy():
+            return
+        params = self._choose_wallhaven_search_fields()
+        if params is None:
+            return
+        url = build_wallhaven_search_url(**params)
+        if url is None:
+            messagebox.showerror(
+                "Invalid Wallhaven search",
+                "\n".join(wallhaven_search_field_errors(**params)) or "Invalid search fields.",
+                parent=self,
+            )
+            return
+        existing = [entry_url for _kind, entry_url in self._web_source_entries()]
+        if url in existing:
+            self._set_status(f"That Wallhaven search is already listed: {url}")
+            return
+        if len(existing) >= MAX_WEB_SOURCES:
+            messagebox.showerror(
+                "Too many web sources",
+                f"A profile can list at most {MAX_WEB_SOURCES} web sources "
+                "(image URLs, feeds, and Wallhaven searches combined).",
+                parent=self,
+            )
+            return
+        self._web_sources_display.append((WEB_WALLHAVEN_TYPE, url))
+        self._refresh_web_sources_view()
+        self._refresh_unsaved_indicator()
+        self._set_status(
+            f"Added Wallhaven search: {url} — choose Save Profile to keep this profile change."
         )
 
     def _remove_selected_web_source(self) -> None:
@@ -3676,8 +3808,8 @@ class SettingsApp(tk.Tk):
             return
         if not profile.web_sources:
             self._set_status(
-                "This profile lists no web sources yet. Add direct image URLs or RSS/Atom feeds, "
-                "choose Save Profile, then Refresh Now."
+                "This profile lists no web sources yet. Add direct image URLs, RSS/Atom feeds, "
+                "or Wallhaven searches, choose Save Profile, then Refresh Now."
             )
             return
         self._web_refresh_cancel.clear()

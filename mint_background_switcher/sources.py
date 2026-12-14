@@ -1,9 +1,11 @@
 """Web picture sources: the extension point for non-folder picture sources.
 
-Two providers are shipped: direct image URLs and RSS/Atom picture feeds.
-Each profile can list up to ``MAX_WEB_SOURCES`` ``http(s)`` entries, where
-an entry either points at one image file (``type == "url"``) or at an
-RSS/Atom feed whose items carry pictures (``type == "feed"``). On every
+Three providers are shipped: direct image URLs, RSS/Atom picture feeds, and
+Wallhaven searches. Each profile can list up to ``MAX_WEB_SOURCES``
+``http(s)`` entries, where an entry either points at one image file
+(``type == "url"``), at an RSS/Atom feed whose items carry pictures
+(``type == "feed"``), or at a Wallhaven search-listing API URL carrying the
+search parameters in its query string (``type == "wallhaven"``). On every
 switch the sources are resolved to cached copies under the working
 directory's ``web_sources`` folder, and the cached files join the rotation
 pool exactly like a local folder.
@@ -14,21 +16,25 @@ Design notes:
   reported for that source and never blocks rotation. If a URL was already
   downloaded, its cached copy keeps rotating while the URL is offline.
 * Each URL is re-downloaded at most once per ``WEB_SOURCE_REFRESH_HOURS``;
-  ``force_refresh`` re-downloads immediately. A feed is re-fetched on the
-  same window; pictures that are still listed are kept, new ones are
-  downloaded, and pictures the feed no longer lists are pruned.
+  ``force_refresh`` re-downloads immediately. A feed or Wallhaven search is
+  re-fetched on the same window; pictures that are still listed are kept,
+  new ones are downloaded, and pictures no longer listed are pruned.
 * Feed extraction is one picture per item, in feed order: an image
   ``enclosure``, then ``media:content``, then ``media:thumbnail``, then the
   first ``<img>`` in the item's content/description. Relative URLs resolve
   against the feed URL; non-http(s) URLs are dropped.
+* Wallhaven extraction is the ``path`` field of each wallpaper in the
+  search-listing response, in listing order, de-duplicated and bounded to
+  the first ``WALLHAVEN_MAX_IMAGES`` entries. The listing is fetched from
+  the keyless public API (no account, no API key) and never requests
+  anything beyond the default SFW purity.
 * Dry runs never touch the network or the cache.
 * Cache files are named ``<sha256(url) prefix>.<ext>``. Files for URLs that
   are no longer configured are pruned so removed sources stop rotating.
-  Feed ownership is tracked in a ``<stem>.images.json`` sidecar so only the
-  feed that listed a picture can prune it.
-* Future providers (image search) plug in through the same per-profile
-  ``web_sources`` entry list and cache directory; the rotation pipeline
-  only ever sees local folders, so adding a provider never touches it again.
+  Feed and Wallhaven-search ownership is tracked in a ``<stem>.images.json``
+  sidecar so only the source that listed a picture can prune it.
+* The rotation pipeline only ever sees local folders, so adding a provider
+  never touches it again.
 """
 
 from __future__ import annotations
@@ -57,6 +63,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only, avoids import cycles
 
 WEB_SOURCE_TYPE = "url"
 WEB_FEED_TYPE = "feed"
+WEB_WALLHAVEN_TYPE = "wallhaven"
 WEB_SOURCE_DIRNAME = "web_sources"
 MAX_WEB_SOURCES = 20
 MAX_WEB_SOURCE_URL_LENGTH = 2048
@@ -68,6 +75,24 @@ FEED_MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024
 FEED_SIDECAR_SUFFIX = ".images.json"
 DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 USER_AGENT = "MintBackgroundSwitcher/0.2 (+https://github.com/zenithchron/mint-background-switcher)"
+
+# Wallhaven search-listing API (keyless; https://wallhaven.cc/help/api).
+WALLHAVEN_SEARCH_BASE = "https://wallhaven.cc/api/v1/search"
+WALLHAVEN_MAX_IMAGES = 10
+WALLHAVEN_MAX_QUERY_LENGTH = 200
+# Sorting values accepted by the API ("date_added" is the API default).
+WALLHAVEN_SORTINGS = ("date_added", "relevance", "random", "views", "favorites", "toplist")
+# The complete fixed color palette the API's `colors` filter accepts.
+WALLHAVEN_COLORS = frozenset(
+    {
+        "660000", "990000", "cc0000", "cc3333", "ea4c88",
+        "993399", "663399", "333399", "0066cc", "0099cc",
+        "66cccc", "77cc33", "669900", "336600", "666600",
+        "999900", "cccc33", "ffff00", "ffcc33", "ff9900",
+        "ff6600", "cc6633", "996633", "663300", "000000",
+        "999999", "cccccc", "ffffff", "424153",
+    }
+)
 
 # Mirrors images.SUPPORTED_EXTENSIONS (importing images here would cycle
 # through config).
@@ -89,6 +114,9 @@ _CACHE_FILE_RE = re.compile(
 _STEM_RE = re.compile(r"^[0-9a-f]{20}$")
 _FEED_SIDECAR_RE = re.compile(r"^[0-9a-f]{20}\.images\.json$")
 _IMG_TAG_RE = re.compile(r"<img[^>]*\bsrc\s*=\s*[\"']([^\"']+)[\"']", re.IGNORECASE)
+# Wallhaven `atleast` filter: minimum WIDTHxHEIGHT, 100-999999 per side.
+_WALLHAVEN_ATLEAST_RE = re.compile(r"^[1-9][0-9]{2,5}x[1-9][0-9]{2,5}$")
+_WALLHAVEN_COLOR_RE = re.compile(r"^[0-9a-f]{6}$")
 
 
 class WebSourceError(RuntimeError):
@@ -185,8 +213,145 @@ def normalize_web_proxy(raw: Any) -> str | None:
     return f"{scheme}://{hostname.lower()}:{port}"
 
 
+def validate_wallhaven_url(raw: Any) -> str | None:
+    """Normalize/validate a stored Wallhaven search-listing URL.
+
+    Only the keyless public search endpoint is a valid Wallhaven source:
+    ``https://wallhaven.cc/api/v1/search`` with any query parameters.
+    Returns the stripped URL when valid, else None (a hand-edited entry
+    pointing anywhere else is dropped, never fetched).
+    """
+    url = validate_web_url(raw)
+    if url is None:
+        return None
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https":
+        return None  # the fixed public endpoint is https-only
+    if parts.netloc.lower() != "wallhaven.cc" or parts.path != "/api/v1/search":
+        return None
+    return url
+
+
+def wallhaven_search_field_errors(
+    q: str = "", atleast: str = "", colors: str = "", sorting: str = ""
+) -> list[str]:
+    """Human-readable problems with Wallhaven search dialog fields.
+
+    Empty list means the fields build a valid search URL. All fields are
+    optional; the search terms, minimum resolution, color list, and sorting
+    choice are each checked independently so every problem is reported at
+    once.
+    """
+    errors: list[str] = []
+    if not isinstance(q, str) or not isinstance(atleast, str) or not isinstance(colors, str) or not isinstance(sorting, str):
+        return ["search fields must be text"]
+    query = q.strip()
+    if len(query) > WALLHAVEN_MAX_QUERY_LENGTH:
+        errors.append(f"Search text is at most {WALLHAVEN_MAX_QUERY_LENGTH} characters.")
+    minimum = atleast.strip()
+    if minimum and not _WALLHAVEN_ATLEAST_RE.fullmatch(minimum):
+        errors.append(
+            "Minimum resolution must be WIDTHxHEIGHT between 100 and 999999 per side "
+            "(for example 1920x1080)."
+        )
+    if colors.strip():
+        parsed = _parse_wallhaven_colors(colors)
+        if parsed is None:
+            errors.append(
+                "Colors must be a comma-separated list from the Wallhaven palette "
+                "(6-digit hex like 0066cc, ea4c88, ffffff)."
+            )
+    if sorting and sorting not in WALLHAVEN_SORTINGS:
+        errors.append("Unknown sorting choice.")
+    return errors
+
+
+def _parse_wallhaven_colors(raw: str) -> list[str] | None:
+    """Split/normalize a comma-separated Wallhaven color list, or None."""
+    picked: list[str] = []
+    for chunk in raw.split(","):
+        value = chunk.strip().lstrip("#").lower()
+        if not value or not _WALLHAVEN_COLOR_RE.fullmatch(value) or value not in WALLHAVEN_COLORS:
+            return None
+        if value not in picked:
+            picked.append(value)
+    return picked or None
+
+
+def build_wallhaven_search_url(
+    q: str = "", atleast: str = "", colors: str = "", sorting: str = ""
+) -> str | None:
+    """Build the canonical Wallhaven search-listing URL for the given fields.
+
+    Empty fields are omitted from the query string, so a fully empty search
+    is the bare listing URL (the API then returns its default: the newest
+    SFW wallpapers, sorted by date added). Returns None when any field is
+    invalid (see ``wallhaven_search_field_errors``).
+    """
+    if wallhaven_search_field_errors(q, atleast, colors, sorting):
+        return None
+    params: dict[str, str] = {}
+    query = q.strip()
+    if query:
+        params["q"] = query
+    minimum = atleast.strip()
+    if minimum:
+        params["atleast"] = minimum
+    if colors.strip():
+        parsed = _parse_wallhaven_colors(colors)
+        if parsed is not None:  # guaranteed by the field-error check above
+            params["colors"] = ",".join(parsed)
+    if sorting:
+        params["sorting"] = sorting
+    url = WALLHAVEN_SEARCH_BASE
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
+    return validate_wallhaven_url(url)
+
+
+def extract_wallhaven_image_urls(data: bytes, limit: int = WALLHAVEN_MAX_IMAGES) -> list[str]:
+    """Parse a Wallhaven search-listing response and return image URLs.
+
+    Takes the ``path`` field of each wallpaper in ``data`` in listing order,
+    de-duplicated and bounded by ``limit`` (default: the first
+    ``WALLHAVEN_MAX_IMAGES``). Malformed JSON, a non-listing document,
+    entries without a usable http(s) ``path``, and empty listings all yield
+    an empty list — extraction is fail-open and never raises.
+    """
+    try:
+        document = json.loads(data)
+    except (ValueError, UnicodeDecodeError):
+        return []
+    if not isinstance(document, dict):
+        return []
+    items = document.get("data")
+    if not isinstance(items, list):
+        return []
+    urls: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        if len(urls) >= limit:
+            break
+        if not isinstance(item, dict):
+            continue
+        candidate = item.get("path")
+        if not isinstance(candidate, str):
+            continue
+        url = validate_web_url(candidate)
+        if url is not None and url not in seen:
+            seen.add(url)
+            urls.append(url)
+    return urls
+
+
 def coerce_web_sources(value: Any) -> list[dict[str, str]]:
-    """Normalize a config ``web_sources`` list: validate, de-dupe, bound count."""
+    """Normalize a config ``web_sources`` list: validate, de-dupe, bound count.
+
+    Entries keep one of the three provider types: ``url`` (direct image),
+    ``feed`` (RSS/Atom), or ``wallhaven`` (search-listing URL). A wallhaven
+    entry must point at the Wallhaven search endpoint, otherwise it is
+    dropped; any other unrecognized type is read as a direct image URL.
+    """
     if not isinstance(value, list):
         return []
     entries: list[dict[str, str]] = []
@@ -199,8 +364,15 @@ def coerce_web_sources(value: Any) -> list[dict[str, str]]:
         url = validate_web_url(item.get("url"))
         if url is None or url in seen:
             continue
+        if item.get("type") == WEB_WALLHAVEN_TYPE:
+            if validate_wallhaven_url(url) is None:
+                continue
+            kind = WEB_WALLHAVEN_TYPE
+        elif item.get("type") == WEB_FEED_TYPE:
+            kind = WEB_FEED_TYPE
+        else:
+            kind = WEB_SOURCE_TYPE
         seen.add(url)
-        kind = WEB_FEED_TYPE if item.get("type") == WEB_FEED_TYPE else WEB_SOURCE_TYPE
         entries.append({"type": kind, "url": url})
     return entries
 
@@ -216,13 +388,14 @@ def web_source_stem(url: str) -> str:
 def web_source_cached_count(cache_dir: Path, entry: dict[str, str]) -> int:
     """Count cache files currently held for one configured web source entry.
 
-    A direct URL counts its own cached image; a feed counts the cached
-    pictures its sidecar still lists. Fail-open: a missing or unreadable
-    cache directory reports zero, and callers treat zero as "not cached yet".
+    A direct URL counts its own cached image; a feed or Wallhaven search
+    counts the cached pictures its sidecar still lists. Fail-open: a missing
+    or unreadable cache directory reports zero, and callers treat zero as
+    "not cached yet".
     """
     try:
         url = entry["url"]
-        if entry.get("type") == WEB_FEED_TYPE:
+        if entry.get("type") in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE):
             stems = _read_feed_sidecar(_feed_sidecar_path(Path(cache_dir), url))
         else:
             stems = {web_source_stem(url)}
@@ -238,7 +411,7 @@ class CachedPicture:
     path: str
     name: str
     source_url: str | None
-    source_type: str  # "url" | "feed" | "orphan"
+    source_type: str  # "url" | "feed" | "wallhaven" | "orphan"
     mtime: float
     size: int
 
@@ -307,16 +480,17 @@ def list_cached_pictures(
             url = entry.get("url")
             if not url:
                 continue
-            if entry.get("type") == WEB_FEED_TYPE:
+            if entry.get("type") in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE):
+                kind = entry["type"]
                 try:
                     feed_stems = _read_feed_sidecar(_feed_sidecar_path(cache, url))
                 except Exception:
                     feed_stems = set()
                 for stem in feed_stems:
-                    stems.setdefault(stem, (url, WEB_FEED_TYPE))
+                    stems.setdefault(stem, (url, kind))
         for entry in entries:
             url = entry.get("url")
-            if not url or entry.get("type") == WEB_FEED_TYPE:
+            if not url or entry.get("type") != WEB_SOURCE_TYPE:
                 continue
             stems[web_source_stem(url)] = (url, WEB_SOURCE_TYPE)
     pictures: list[CachedPicture] = []
@@ -777,6 +951,82 @@ def _refresh_feed_entry(
     return WebSourceStatus(feed_url, "refreshed", detail=detail)
 
 
+def _refresh_wallhaven_entry(
+    search_url: str,
+    cache_dir: Path,
+    *,
+    dry_run: bool,
+    force_refresh: bool,
+    current: float,
+    refresh_window: float,
+    cancelled: Callable[[], bool] | None,
+    fetcher: Callable[[str], bytes],
+    feed_fetcher: Callable[[str], bytes] | None = None,
+) -> WebSourceStatus:
+    """Resolve one Wallhaven search entry to cached images. Never raises.
+
+    Fetches the keyless search-listing endpoint (the 8 MiB listing budget),
+    extracts the first ``WALLHAVEN_MAX_IMAGES`` picture URLs, downloads the
+    ones not yet cached, and prunes pictures the listing no longer returns
+    through the same sidecar scheme as feeds.
+    """
+    sidecar = _feed_sidecar_path(cache_dir, search_url)
+    old_stems = _read_feed_sidecar(sidecar)
+    cached_files = [path for path in (_find_existing(cache_dir, stem) for stem in old_stems) if path is not None]
+    if dry_run:
+        if cached_files:
+            return WebSourceStatus(search_url, "cached", detail=f"{len(cached_files)} image(s) cached")
+        return WebSourceStatus(search_url, "skipped", detail="no cached copy yet; dry runs never download")
+    if old_stems and not force_refresh:
+        sidecar_age = current - sidecar.stat().st_mtime if sidecar.is_file() else None
+        if sidecar_age is not None and sidecar_age < refresh_window and cached_files:
+            return WebSourceStatus(search_url, "cached", detail=f"{len(cached_files)} image(s) cached")
+    if cancelled is not None and cancelled():
+        raise WebSourceCancelled(f"cancelled before refreshing {search_url}")
+    if feed_fetcher is None:
+        feed_fetcher = lambda url: _fetch_url(url, FEED_MAX_DOWNLOAD_BYTES)
+    try:
+        listing_bytes = feed_fetcher(search_url)
+    except Exception as exc:
+        error = str(exc) or _describe_error(exc, search_url)
+        if cached_files:
+            newest = max(cached_files, key=lambda path: path.stat().st_mtime)
+            return WebSourceStatus(search_url, "stale-kept", str(newest), detail=error)
+        return WebSourceStatus(search_url, "failed", detail=error)
+    image_urls = extract_wallhaven_image_urls(listing_bytes)
+    if not image_urls:
+        if cached_files:
+            newest = max(cached_files, key=lambda path: path.stat().st_mtime)
+            return WebSourceStatus(
+                search_url, "empty", str(newest), detail="search lists no image URLs; cached copies kept"
+            )
+        return WebSourceStatus(search_url, "empty", detail="search lists no image URLs")
+    new_stems = [web_source_stem(url) for url in image_urls]
+    downloaded = 0
+    failures: list[str] = []
+    for url, stem in zip(image_urls, new_stems):
+        existing = _find_existing(cache_dir, stem)
+        if existing is not None:
+            continue
+        if cancelled is not None and cancelled():
+            raise WebSourceCancelled(f"cancelled before refreshing {url}")
+        data, extension, error = _download(url, fetcher)
+        if error is not None:
+            failures.append(error)
+            continue
+        assert data is not None and extension is not None  # guaranteed by _download
+        _atomic_write(cache_dir, f"{stem}{extension}", data)
+        downloaded += 1
+    for stem in old_stems - set(new_stems):
+        _delete_stem_files(cache_dir, stem)
+    _write_feed_sidecar(cache_dir, search_url, new_stems)
+    kept = len(new_stems) - downloaded - len(failures)
+    detail = f"{len(new_stems)} image(s) listed, {downloaded} downloaded, {kept} kept"
+    if failures:
+        detail += f", {len(failures)} failed: {failures[0]}"
+    return WebSourceStatus(search_url, "refreshed", detail=detail)
+
+
 def refresh_web_sources(
     profile: "Profile",
     working_directory: Path | str,
@@ -817,20 +1067,35 @@ def refresh_web_sources(
     results: list[WebSourceStatus] = []
     for entry in entries:
         url = entry["url"]
-        if entry["type"] == WEB_FEED_TYPE:
-            results.append(
-                _refresh_feed_entry(
-                    url,
-                    cache_dir,
-                    dry_run=dry_run,
-                    force_refresh=force_refresh,
-                    current=current,
-                    refresh_window=refresh_window,
-                    cancelled=cancelled,
-                    fetcher=fetcher,
-                    feed_fetcher=feed_fetcher,
+        if entry["type"] in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE):
+            if entry["type"] == WEB_FEED_TYPE:
+                results.append(
+                    _refresh_feed_entry(
+                        url,
+                        cache_dir,
+                        dry_run=dry_run,
+                        force_refresh=force_refresh,
+                        current=current,
+                        refresh_window=refresh_window,
+                        cancelled=cancelled,
+                        fetcher=fetcher,
+                        feed_fetcher=feed_fetcher,
+                    )
                 )
-            )
+            else:
+                results.append(
+                    _refresh_wallhaven_entry(
+                        url,
+                        cache_dir,
+                        dry_run=dry_run,
+                        force_refresh=force_refresh,
+                        current=current,
+                        refresh_window=refresh_window,
+                        cancelled=cancelled,
+                        fetcher=fetcher,
+                        feed_fetcher=feed_fetcher,
+                    )
+                )
             continue
         stem = web_source_stem(url)
         existing = _find_existing(cache_dir, stem)
@@ -867,9 +1132,10 @@ def refresh_web_sources(
 def _prune_web_source_cache(cache_dir: Path, entries: list[dict[str, str]]) -> None:
     """Drop cache files whose sources are no longer configured.
 
-    Feed image files are only pruned through their owning feed's sidecar: a
-    removed feed loses its sidecar and every image it listed. Unrelated
-    files (other extensions, temp artifacts) are never touched.
+    Feed and Wallhaven-search image files are only pruned through their
+    owning source's sidecar: a removed source loses its sidecar and every
+    image it listed. Unrelated files (other extensions, temp artifacts) are
+    never touched.
     """
     try:
         all_entries = list(cache_dir.iterdir())
@@ -877,7 +1143,9 @@ def _prune_web_source_cache(cache_dir: Path, entries: list[dict[str, str]]) -> N
         return
     direct_stems = {web_source_stem(entry["url"]) for entry in entries}
     live_feed_stems = {
-        web_source_stem(entry["url"]) for entry in entries if entry["type"] == WEB_FEED_TYPE
+        web_source_stem(entry["url"])
+        for entry in entries
+        if entry["type"] in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE)
     }
     sidecar_paths = [
         path for path in all_entries if path.is_file() and _FEED_SIDECAR_RE.match(path.name)

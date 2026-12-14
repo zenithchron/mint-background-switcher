@@ -73,6 +73,8 @@ def _shorten(text: str, limit: int) -> str:
 def _source_label(picture: CachedPicture) -> str:
     if picture.source_type == "feed" and picture.source_url:
         label = f"[feed] {picture.source_url}"
+    elif picture.source_type == "wallhaven" and picture.source_url:
+        label = f"[wallhaven] {picture.source_url}"
     elif picture.source_url:
         label = picture.source_url
     else:

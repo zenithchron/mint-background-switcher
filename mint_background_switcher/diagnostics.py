@@ -437,9 +437,17 @@ def render_report(report: dict) -> str:
                     add(f"    - {path}")
             web = entry.get("web_sources") or []
             feeds = sum(1 for item in web if item.get("type") == "feed")
-            add(f"  Web sources: {len(web)} ({feeds} feed(s)), shown masked")
+            wallhavens = sum(1 for item in web if item.get("type") == "wallhaven")
+            add(
+                f"  Web sources: {len(web)} ({feeds} feed(s), {wallhavens} Wallhaven search(es)), shown masked"
+            )
             for item in web:
-                kind = "feed" if item.get("type") == "feed" else "image URL"
+                if item.get("type") == "feed":
+                    kind = "feed"
+                elif item.get("type") == "wallhaven":
+                    kind = "Wallhaven search"
+                else:
+                    kind = "image URL"
                 add(f"    - {item.get('masked_url', '?')} ({kind})")
             conditions = entry.get("conditions") or []
             add(f"  Conditions: {', '.join(conditions) or 'none'}")

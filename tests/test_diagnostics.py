@@ -91,6 +91,33 @@ def test_cli_diagnostics_json_is_parseable_and_matches_text_sections(monkeypatch
     assert "desktop" in report and "conditions_now" in report and "startup_log_tail" in report
 
 
+def test_cli_diagnostics_counts_wallhaven_searches_and_masks_them(monkeypatch, tmp_path, capsys):
+    (tmp_path / "config").mkdir()
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    search_url = "https://wallhaven.cc/api/v1/search?q=landscape&sunset&sorting=views"
+    profile = Profile(
+        name="Default",
+        mode="span",
+        shared_folders=[],
+        web_sources=[
+            {"type": "feed", "url": "https://example.com/gallery.rss"},
+            {"type": "wallhaven", "url": search_url},
+        ],
+    )
+    save_config(Config(active_profile="Default", profiles={"Default": profile}))
+
+    assert cli.main(["diagnostics"]) == 0
+    output = capsys.readouterr().out
+
+    assert "Web sources: 2 (1 feed(s), 1 Wallhaven search(es)), shown masked" in output
+    assert "https://wallhaven.cc (Wallhaven search)" in output
+    assert "https://example.com (feed)" in output
+    # No part of the search query may leak into the shareable report.
+    for fragment in ("q=landscape", "sunset", "sorting=views"):
+        assert fragment not in output
+
+
 def test_cli_diagnostics_output_writes_file_atomically(monkeypatch, tmp_path, capsys):
     (tmp_path / "config").mkdir()
     monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))

@@ -4,6 +4,16 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.54] - 2026-12-14
+
+### Added
+
+- **Wallhaven search sources** (roadmap "next provider after RSS/Atom"): **Settings → Sources → Web picture sources** gains an **Add Wallhaven** button (next to **Add URL** / **Add feed**) that opens a dialog with four optional filters — search text (fuzzy tags/keywords, up to 200 characters), a minimum resolution as `WIDTHxHEIGHT` (100–999999 px per side), a comma-separated color list from Wallhaven's 28-color palette, and a sort order (Date added, Relevance, Views, Favorites, Toplist, Random). The search is saved to the same per-profile web source list as its `https://wallhaven.cc/api/v1/search` URL (shared 20-entry cap). No account and no API key — the keyless public Wallhaven search API is used directly. Each search caches up to 10 wallpapers in `<working folder>/web_sources` on the same 24-hour refresh window as feeds, prunes only its own pictures (per-search sidecar), and joins rotation exactly like local pictures; an unreachable, oversized, or empty search is reported for that source only and never blocks rotation, and cached pictures keep rotating while the site is down. Rows show Type **Wallhaven**; the Cached Pictures browser labels their pictures `[wallhaven] <search URL>`; the diagnostics report counts Wallhaven searches per profile. CLI: `mint-background-switcher web-source add-wallhaven [--q QUERY] [--atleast WxH] [--colors HEX,...] [--sort date_added|relevance|views|favorites|toplist|random]` (all filters optional).
+
+### Changed
+
+- Bumped the package version to `0.2.54`.
+
 ## [0.2.53] - 2026-12-11
 
 ### Added

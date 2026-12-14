@@ -63,11 +63,14 @@ from .sources import (
     MAX_WEB_SOURCES,
     WEB_FEED_TYPE,
     WEB_SOURCE_TYPE,
+    WEB_WALLHAVEN_TYPE,
     WebSourceCancelled,
     WebSourceStatus,
+    build_wallhaven_search_url,
     normalize_web_proxy,
     refresh_web_sources,
     validate_web_url,
+    wallhaven_search_field_errors,
     web_source_cache_dir,
 )
 from .state import (
@@ -427,6 +430,33 @@ def add_web_source(profile_name: str | None, raw_url: str, *, feed: bool = False
         if len(profile.web_sources) >= MAX_WEB_SOURCES:
             raise ValueError(f"a profile can list at most {MAX_WEB_SOURCES} web sources")
         profile.web_sources = [*profile.web_sources, {"type": kind, "url": url}]
+        return [dict(entry) for entry in profile.web_sources]
+
+    return _mutate_profile(profile_name, _add)
+
+
+def add_wallhaven_search(
+    profile_name: str | None,
+    q: str = "",
+    atleast: str = "",
+    colors: str = "",
+    sorting: str = "",
+) -> list[dict[str, str]]:
+    """Add one Wallhaven search (keyless public image search) to a profile."""
+    url = build_wallhaven_search_url(q=q, atleast=atleast, colors=colors, sorting=sorting)
+    if url is None:
+        raise ValueError(
+            "; ".join(wallhaven_search_field_errors(q, atleast, colors, sorting))
+            or "not a valid Wallhaven search"
+        )
+
+    def _add(profile: Profile) -> list[dict[str, str]]:
+        for entry in profile.web_sources:
+            if entry["url"] == url:
+                raise ValueError(f"already listed: {url}")
+        if len(profile.web_sources) >= MAX_WEB_SOURCES:
+            raise ValueError(f"a profile can list at most {MAX_WEB_SOURCES} web sources")
+        profile.web_sources = [*profile.web_sources, {"type": WEB_WALLHAVEN_TYPE, "url": url}]
         return [dict(entry) for entry in profile.web_sources]
 
     return _mutate_profile(profile_name, _add)

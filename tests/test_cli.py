@@ -158,6 +158,77 @@ def test_web_source_add_feed_flag_stores_feed_type(monkeypatch, tmp_path, capsys
     assert cli.main(["web-source", "remove", "https://example.com/feed.rss"]) == 0
 
 
+def test_web_source_add_wallhaven_round_trip(monkeypatch, tmp_path, capsys):
+    from mint_background_switcher.config import Config, Profile, save_config
+
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    save_config(Config(active_profile="P", profiles={"P": Profile(name="P")}))
+
+    # no filters: the bare search listing URL
+    assert cli.main(["web-source", "add-wallhaven"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out == {
+        "profile": "P",
+        "web_sources": [{"type": "wallhaven", "url": "https://wallhaven.cc/api/v1/search"}],
+    }
+
+    # filters build the query string; duplicates are rejected
+    assert (
+        cli.main(
+            [
+                "web-source",
+                "add-wallhaven",
+                "--q",
+                "landscape sunset",
+                "--atleast",
+                "1920x1080",
+                "--colors",
+                "0066cc,ea4c88",
+                "--sort",
+                "views",
+            ]
+        )
+        == 0
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["web_sources"] == [
+        {"type": "wallhaven", "url": "https://wallhaven.cc/api/v1/search"},
+        {
+            "type": "wallhaven",
+            "url": (
+                "https://wallhaven.cc/api/v1/search"
+                "?q=landscape+sunset&atleast=1920x1080&colors=0066cc%2Cea4c88&sorting=views"
+            ),
+        },
+    ]
+    assert (
+        cli.main(["web-source", "add-wallhaven", "--q", "landscape sunset", "--atleast", "1920x1080", "--colors", "0066cc,ea4c88", "--sort", "views"])
+        == 1
+    )
+
+    # invalid fields are rejected without mutating the profile
+    assert cli.main(["web-source", "add-wallhaven", "--atleast", "10x10"]) == 1
+    with pytest.raises(SystemExit) as exc:  # unknown --sort choice is an argparse error
+        cli.main(["web-source", "add-wallhaven", "--sort", "popular"])
+    assert exc.value.code == 2
+    assert cli.main(["web-source", "list"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert len(out["web_sources"]) == 2
+
+    assert (
+        cli.main(
+            [
+                "web-source",
+                "remove",
+                "https://wallhaven.cc/api/v1/search?q=landscape+sunset&atleast=1920x1080&colors=0066cc%2Cea4c88&sorting=views",
+            ]
+        )
+        == 0
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["web_sources"] == [{"type": "wallhaven", "url": "https://wallhaven.cc/api/v1/search"}]
+
+
 def test_exclude_path_add_list_remove_round_trip(monkeypatch, tmp_path, capsys):
     from mint_background_switcher.config import Config, Profile, save_config
 

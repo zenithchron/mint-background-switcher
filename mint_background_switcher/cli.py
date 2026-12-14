@@ -26,6 +26,7 @@ from .overlays import DEFAULT_OVERLAY_CALENDAR_POSITION, overlays_enabled, read_
 from .paths import application_desktop_file, config_file, state_file, startup_guard_file, startup_log_file
 from .rescue import run_rescue
 from .sources import (
+    WALLHAVEN_SORTINGS,
     all_web_source_entries,
     clear_web_source_cache,
     list_cached_pictures,
@@ -38,6 +39,7 @@ from .service import (
     NoShufflableMonitorsError,
     ShuffleNotApplicableError,
     add_excluded_source_paths,
+    add_wallhaven_search,
     add_web_source,
     black_screen,
     get_web_proxy,
@@ -249,7 +251,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     web_source = sub.add_parser(
         "web-source",
-        help="Manage web sources (direct image URLs or RSS/Atom feeds) for a profile",
+        help="Manage web sources (direct image URLs, RSS/Atom feeds, or Wallhaven searches) for a profile",
     )
     web_source_sub = web_source.add_subparsers(dest="web_source_command", required=True)
     ws_add = web_source_sub.add_parser(
@@ -263,6 +265,32 @@ def build_parser() -> argparse.ArgumentParser:
         help="Treat the URL as an RSS/Atom feed whose items carry pictures",
     )
     ws_add.add_argument("--profile")
+    ws_add_wallhaven = web_source_sub.add_parser(
+        "add-wallhaven",
+        help="Add a Wallhaven search (keyless public image search); all filters are optional",
+    )
+    ws_add_wallhaven.add_argument(
+        "--q",
+        default="",
+        help="Search text (fuzzy tag/keyword search, e.g. 'landscape sunset')",
+    )
+    ws_add_wallhaven.add_argument(
+        "--atleast",
+        default="",
+        help="Minimum resolution WIDTHxHEIGHT (e.g. 1920x1080)",
+    )
+    ws_add_wallhaven.add_argument(
+        "--colors",
+        default="",
+        help="Comma-separated colors from the Wallhaven palette (e.g. 0066cc,ea4c88)",
+    )
+    ws_add_wallhaven.add_argument(
+        "--sort",
+        default="",
+        choices=[*WALLHAVEN_SORTINGS],
+        help="Sort the listing (default: date added)",
+    )
+    ws_add_wallhaven.add_argument("--profile")
     ws_remove = web_source_sub.add_parser("remove", help="Remove a web source URL from the profile")
     ws_remove.add_argument("url")
     ws_remove.add_argument("--profile")
@@ -612,6 +640,14 @@ def main(argv: list[str] | None = None) -> int:
             profile_name = load_config(create=False).get_profile(args.profile).name
             if args.web_source_command == "add":
                 sources = add_web_source(args.profile, args.url, feed=args.feed)
+            elif args.web_source_command == "add-wallhaven":
+                sources = add_wallhaven_search(
+                    args.profile,
+                    q=args.q,
+                    atleast=args.atleast,
+                    colors=args.colors,
+                    sorting=args.sort,
+                )
             elif args.web_source_command == "remove":
                 sources = remove_web_source(args.profile, args.url)
             elif args.web_source_command == "list":

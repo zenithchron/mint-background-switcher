@@ -7,10 +7,12 @@ from pathlib import Path
 
 import pytest
 
+from mint_background_switcher.cached_pictures import _source_label
 from mint_background_switcher.config import Config, Profile
 from mint_background_switcher.sources import (
     FEED_SIDECAR_SUFFIX,
     WEB_FEED_TYPE,
+    WEB_WALLHAVEN_TYPE,
     all_web_source_entries,
     list_cached_pictures,
     web_source_cache_dir,
@@ -77,6 +79,45 @@ def test_list_cached_pictures_labels_feed_pictures_from_sidecar(tmp_path):
     assert names == sorted([f"{web_source_stem(img_a)}.jpg", f"{web_source_stem(img_b)}.png"])
     assert all(picture.source_url == feed_url for picture in pictures)
     assert all(picture.source_type == WEB_FEED_TYPE for picture in pictures)
+
+
+def test_list_cached_pictures_labels_wallhaven_pictures_from_sidecar(tmp_path):
+    cache_dir = web_source_cache_dir(tmp_path)
+    search_url = "https://wallhaven.cc/api/v1/search?q=landscape"
+    img_a = "https://w.wallhaven.cc/wallpapers/ab.jpg"
+    img_b = "https://w.wallhaven.cc/wallpapers/cd.png"
+    _write_picture(
+        cache_dir, _sidecar_name(search_url), json.dumps([web_source_stem(img_a), web_source_stem(img_b)]).encode()
+    )
+    _write_picture(cache_dir, f"{web_source_stem(img_a)}.jpg")
+    _write_picture(cache_dir, f"{web_source_stem(img_b)}.png")
+    entry = {"type": WEB_WALLHAVEN_TYPE, "url": search_url}
+
+    pictures = list_cached_pictures(cache_dir, [entry])
+
+    names = sorted(picture.name for picture in pictures)
+    assert names == sorted([f"{web_source_stem(img_a)}.jpg", f"{web_source_stem(img_b)}.png"])
+    assert all(picture.source_url == search_url for picture in pictures)
+    assert all(picture.source_type == WEB_WALLHAVEN_TYPE for picture in pictures)
+
+
+def test_source_label_uses_provider_prefix(tmp_path):
+    from mint_background_switcher.sources import CachedPicture
+
+    feed_url = "https://example.com/gallery.rss"
+    search_url = "https://wallhaven.cc/api/v1/search?q=landscape"
+    url = "https://example.com/pic.jpg"
+
+    def _picture(source_type: str, source_url: str | None) -> CachedPicture:
+        return CachedPicture(
+            path=str(tmp_path / "ab.jpg"), name="ab.jpg", source_url=source_url,
+            source_type=source_type, mtime=0.0, size=3,
+        )
+
+    assert _source_label(_picture("feed", feed_url)).startswith("[feed] ")
+    assert _source_label(_picture("wallhaven", search_url)).startswith("[wallhaven] ")
+    assert _source_label(_picture("url", url)) == url
+    assert _source_label(_picture("orphan", None)) == "source removed from settings"
 
 
 def test_list_cached_pictures_orphan_when_source_removed(tmp_path):

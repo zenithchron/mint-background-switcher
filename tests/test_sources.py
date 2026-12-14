@@ -11,12 +11,19 @@ from mint_background_switcher.config import Profile
 from mint_background_switcher.sources import (
     MAX_WEB_SOURCES,
     WEB_FEED_TYPE,
+    WEB_WALLHAVEN_TYPE,
+    WALLHAVEN_MAX_IMAGES,
+    WALLHAVEN_SEARCH_BASE,
     WebSourceCancelled,
     WebSourceFetchError,
+    build_wallhaven_search_url,
     coerce_web_sources,
     extract_feed_image_urls,
+    extract_wallhaven_image_urls,
     refresh_web_sources,
     validate_web_url,
+    validate_wallhaven_url,
+    wallhaven_search_field_errors,
     web_source_cached_count,
     web_source_cache_dir,
     web_source_stem,
@@ -620,6 +627,348 @@ def test_refresh_feed_raises_when_cancelled(tmp_path):
     with pytest.raises(WebSourceCancelled):
         refresh_web_sources(
             _profile_with({"type": WEB_FEED_TYPE, "url": feed_url}),
+            tmp_path,
+            fetch=fetcher,
+            now=1000.0,
+            cancelled=lambda: True,
+        )
+    assert fetcher.calls == []
+
+
+# ---------------------------------------------------------------------------
+# Wallhaven search sources (keyless public image search)
+# ---------------------------------------------------------------------------
+
+
+def _wallhaven_listing(paths: list[str]) -> bytes:
+    """Build a minimal Wallhaven search-listing JSON document."""
+    items = [
+        {"id": index + 1, "views": index, "path": path}
+        for index, path in enumerate(paths)
+    ]
+    return json.dumps({"success": True, "data": items}).encode()
+
+
+def test_validate_wallhaven_url_only_accepts_the_search_endpoint():
+    assert validate_wallhaven_url(WALLHAVEN_SEARCH_BASE) == WALLHAVEN_SEARCH_BASE
+    with_query = WALLHAVEN_SEARCH_BASE + "?q=landscape&sorting=views"
+    assert validate_wallhaven_url(with_query) == with_query
+    # http (not https), other hosts, other paths, and garbage are all rejected
+    assert validate_wallhaven_url("http://wallhaven.cc/api/v1/search") is None
+    assert validate_wallhaven_url("https://www.wallhaven.cc/api/v1/search") is None
+    assert validate_wallhaven_url("https://wallhaven.cc/api/v1/latest") is None
+    assert validate_wallhaven_url("https://wallhaven.cc/") is None
+    assert validate_wallhaven_url("https://evil.example.com/api/v1/search") is None
+    assert validate_wallhaven_url("not a url") is None
+    assert validate_wallhaven_url(None) is None
+
+
+def test_wallhaven_search_field_errors_all_optional():
+    assert wallhaven_search_field_errors() == []
+    assert wallhaven_search_field_errors(q="", atleast="", colors="", sorting="") == []
+
+
+def test_wallhaven_search_field_errors_query_too_long():
+    errors = wallhaven_search_field_errors(q="x" * 201)
+    assert len(errors) == 1
+    assert "200" in errors[0]
+    # the boundary value is valid
+    assert wallhaven_search_field_errors(q="x" * 200) == []
+
+
+def test_wallhaven_search_field_errors_minimum_resolution():
+    assert wallhaven_search_field_errors(atleast="1920x1080") == []
+    assert wallhaven_search_field_errors(atleast="100x100") == []
+    assert wallhaven_search_field_errors(atleast="999999x999999") == []
+    for bad in ("99x1080", "1920", "1920X1080", "0x1080", "1000000x1080", "19.20x1080", "abc", "1920x1080x2"):
+        assert wallhaven_search_field_errors(atleast=bad), bad
+    assert wallhaven_search_field_errors(atleast=" 1920x1080 ") == []  # surrounding whitespace is tolerated
+
+
+def test_wallhaven_search_field_errors_colors():
+    assert wallhaven_search_field_errors(colors="0066cc,ea4c88") == []
+    assert wallhaven_search_field_errors(colors="#0066cc, EA4C88") == []  # # prefix + case tolerated
+    for bad in ("0066", "gggggg", "0066cc,zzzzzz", "12345"):
+        assert wallhaven_search_field_errors(colors=bad), bad
+    assert wallhaven_search_field_errors(colors="  ") == []  # blank means "no filter"
+
+
+def test_wallhaven_search_field_errors_sorting():
+    for good in ("date_added", "relevance", "random", "views", "favorites", "toplist"):
+        assert wallhaven_search_field_errors(sorting=good) == []
+    assert wallhaven_search_field_errors(sorting="popular")
+    assert wallhaven_search_field_errors(sorting="") == []
+
+
+def test_build_wallhaven_search_url_empty_search_is_bare_listing():
+    assert build_wallhaven_search_url() == WALLHAVEN_SEARCH_BASE
+    assert build_wallhaven_search_url(q="  ", atleast=" ", colors=" ", sorting="") == WALLHAVEN_SEARCH_BASE
+
+
+def test_build_wallhaven_search_url_builds_query_from_fields():
+    url = build_wallhaven_search_url(q="landscape sunset", atleast="1920x1080", colors="#0066cc, ea4c88", sorting="views")
+    assert url == (
+        WALLHAVEN_SEARCH_BASE
+        + "?q=landscape+sunset&atleast=1920x1080&colors=0066cc%2Cea4c88&sorting=views"
+    )
+    # every produced URL passes the stored-entry validator
+    assert validate_wallhaven_url(url) == url
+
+
+def test_build_wallhaven_search_url_invalid_fields_return_none():
+    assert build_wallhaven_search_url(q="x" * 201) is None
+    assert build_wallhaven_search_url(atleast="10x10") is None
+    assert build_wallhaven_search_url(colors="nope") is None
+    assert build_wallhaven_search_url(sorting="popular") is None
+
+
+def test_extract_wallhaven_image_urls_listing_paths_in_order():
+    a = "https://w.wallhaven.cc/wallpapers/ab.jpg"
+    b = "https://w.wallhaven.cc/wallpapers/cd.png"
+    assert extract_wallhaven_image_urls(_wallhaven_listing([a, b])) == [a, b]
+
+
+def test_extract_wallhaven_image_urls_dedupes_and_bounds_limit():
+    a = "https://w.wallhaven.cc/wallpapers/ab.jpg"
+    b = "https://w.wallhaven.cc/wallpapers/cd.png"
+    listing = _wallhaven_listing([a, a, b] + [f"https://w.wallhaven.cc/wallpapers/e{i}.jpg" for i in range(20)])
+    urls = extract_wallhaven_image_urls(listing)
+    assert len(urls) == WALLHAVEN_MAX_IMAGES
+    assert urls[0] == a
+    assert urls[1] == b
+    assert len(set(urls)) == len(urls)
+
+
+def test_extract_wallhaven_image_urls_malformed_or_empty_listing():
+    assert extract_wallhaven_image_urls(b"") == []
+    assert extract_wallhaven_image_urls(b"{not json") == []
+    assert extract_wallhaven_image_urls(b"[1, 2, 3]") == []
+    assert extract_wallhaven_image_urls(b"{'success': true}") == []
+    assert extract_wallhaven_image_urls(json.dumps({"data": "nope"}).encode()) == []
+    assert extract_wallhaven_image_urls(json.dumps({"data": [1, "x", None]}).encode()) == []
+    # entries without a usable http(s) path are skipped
+    listing = json.dumps(
+        {"data": [{"path": "ftp://wallhaven.cc/x.jpg"}, {"path": 5}, {"path": "not a url"}, {"id": 9}]}
+    ).encode()
+    assert extract_wallhaven_image_urls(listing) == []
+
+
+def test_coerce_web_sources_keeps_wallhaven_type_and_drops_wrong_endpoint():
+    search = WALLHAVEN_SEARCH_BASE + "?q=landscape"
+    entries = coerce_web_sources(
+        [
+            {"type": WEB_WALLHAVEN_TYPE, "url": search},
+            # a wallhaven-typed entry pointing anywhere else is dropped
+            {"type": WEB_WALLHAVEN_TYPE, "url": "https://evil.example.com/api/v1/search"},
+            {"type": WEB_WALLHAVEN_TYPE, "url": "https://wallhaven.cc/wallpaper"},
+            # the same search URL de-dupes against the kept entry (first wins)
+            {"url": search},
+        ]
+    )
+    assert entries == [{"type": WEB_WALLHAVEN_TYPE, "url": search}]
+
+
+def test_web_source_cached_count_wallhaven_counts_sidecar_listed_pictures(tmp_path):
+    cache_dir = web_source_cache_dir(tmp_path)
+    search_url = WALLHAVEN_SEARCH_BASE + "?q=landscape"
+    img_a = "https://w.wallhaven.cc/wallpapers/ab.jpg"
+    img_b = "https://w.wallhaven.cc/wallpapers/cd.png"
+    entry = {"type": WEB_WALLHAVEN_TYPE, "url": search_url}
+    assert web_source_cached_count(cache_dir, entry) == 0
+    cache_dir.mkdir(parents=True)
+    (cache_dir / feed_stem_sidecar_name(search_url)).write_text(
+        json.dumps([web_source_stem(img_a), web_source_stem(img_b)]), encoding="utf-8"
+    )
+    (cache_dir / (web_source_stem(img_a) + ".png")).write_bytes(_png_bytes())
+    assert web_source_cached_count(cache_dir, entry) == 1
+    (cache_dir / (web_source_stem(img_b) + ".png")).write_bytes(_png_bytes())
+    assert web_source_cached_count(cache_dir, entry) == 2
+
+
+def test_refresh_wallhaven_downloads_listed_images(tmp_path):
+    search_url = WALLHAVEN_SEARCH_BASE + "?q=landscape&sorting=views"
+    img_a = "https://w.wallhaven.cc/wallpapers/ab.jpg"
+    img_b = "https://w.wallhaven.cc/wallpapers/cd.png"
+    fetcher = _FakeFetcher(
+        **{search_url: _wallhaven_listing([img_a, img_b]), img_a: _png_bytes(), img_b: _png_bytes(color=(0, 200, 0))}
+    )
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_WALLHAVEN_TYPE, "url": search_url}), tmp_path, fetch=fetcher, now=1000.0
+    )
+    assert [s.status for s in statuses] == ["refreshed"]
+    assert "2 image(s) listed, 2 downloaded" in statuses[0].detail
+    cache_dir = web_source_cache_dir(tmp_path)
+    names = sorted(p.name for p in cache_dir.iterdir())
+    assert names == sorted(
+        [
+            web_source_stem(img_a) + ".png",
+            web_source_stem(img_b) + ".png",
+            feed_stem_sidecar_name(search_url),
+        ]
+    )
+    assert fetcher.calls == [search_url, img_a, img_b]
+
+
+def test_refresh_wallhaven_within_window_is_cached_without_fetching(tmp_path):
+    search_url = WALLHAVEN_SEARCH_BASE
+    img_a = "https://w.wallhaven.cc/wallpapers/ab.jpg"
+    fetcher = _FakeFetcher(**{search_url: _wallhaven_listing([img_a]), img_a: _png_bytes()})
+    entry = {"type": WEB_WALLHAVEN_TYPE, "url": search_url}
+    refresh_web_sources(_profile_with(entry), tmp_path, fetch=fetcher, now=1000.0)
+    assert fetcher.calls == [search_url, img_a]
+
+    statuses = refresh_web_sources(
+        _profile_with(entry), tmp_path, fetch=fetcher, now=1000.0 + 3600.0
+    )
+    assert [s.status for s in statuses] == ["cached"]
+    assert "1 image(s) cached" in statuses[0].detail
+    assert fetcher.calls == [search_url, img_a]  # no re-fetch inside the window
+
+
+def test_refresh_wallhaven_prunes_images_dropped_from_search(tmp_path):
+    search_url = WALLHAVEN_SEARCH_BASE + "?q=landscape"
+    img_a = "https://w.wallhaven.cc/wallpapers/ab.jpg"
+    img_b = "https://w.wallhaven.cc/wallpapers/cd.png"
+    fetcher = _FakeFetcher(
+        **{search_url: _wallhaven_listing([img_a, img_b]), img_a: _png_bytes(), img_b: _png_bytes()}
+    )
+    profile = _profile_with({"type": WEB_WALLHAVEN_TYPE, "url": search_url})
+    refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    cache_dir = web_source_cache_dir(tmp_path)
+    assert (cache_dir / (web_source_stem(img_b) + ".png")).is_file()
+
+    # the search now only lists img_a; img_b's cache file is pruned
+    fetcher.by_url[search_url] = _wallhaven_listing([img_a])
+    statuses = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0 + 90_000.0, force_refresh=True)
+    assert [s.status for s in statuses] == ["refreshed"]
+    assert not (cache_dir / (web_source_stem(img_b) + ".png")).is_file()
+    assert (cache_dir / (web_source_stem(img_a) + ".png")).is_file()
+
+
+def test_refresh_wallhaven_removed_from_profile_prunes_sidecar_and_images(tmp_path):
+    search_url = WALLHAVEN_SEARCH_BASE
+    img_a = "https://w.wallhaven.cc/wallpapers/ab.jpg"
+    fetcher = _FakeFetcher(**{search_url: _wallhaven_listing([img_a]), img_a: _png_bytes()})
+    refresh_web_sources(
+        _profile_with({"type": WEB_WALLHAVEN_TYPE, "url": search_url}), tmp_path, fetch=fetcher, now=1000.0
+    )
+    cache_dir = web_source_cache_dir(tmp_path)
+    assert (cache_dir / feed_stem_sidecar_name(search_url)).is_file()
+
+    # profile no longer lists the search: a subsequent refresh prunes its files
+    statuses = refresh_web_sources(_profile_with(), tmp_path, fetch=fetcher, now=1000.0)
+    assert statuses == []
+    assert not (cache_dir / feed_stem_sidecar_name(search_url)).is_file()
+    assert not (cache_dir / (web_source_stem(img_a) + ".png")).is_file()
+
+
+def test_refresh_wallhaven_removed_keeps_image_still_listed_by_other_search(tmp_path):
+    search_a = WALLHAVEN_SEARCH_BASE + "?q=landscape"
+    search_b = WALLHAVEN_SEARCH_BASE + "?q=sunset"
+    img_a = "https://w.wallhaven.cc/wallpapers/ab.jpg"
+    fetcher = _FakeFetcher(
+        **{search_a: _wallhaven_listing([img_a]), search_b: _wallhaven_listing([img_a]), img_a: _png_bytes()}
+    )
+    refresh_web_sources(
+        _profile_with(
+            {"type": WEB_WALLHAVEN_TYPE, "url": search_a},
+            {"type": WEB_WALLHAVEN_TYPE, "url": search_b},
+        ),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    cache_dir = web_source_cache_dir(tmp_path)
+    image_file = cache_dir / (web_source_stem(img_a) + ".png")
+    assert image_file.is_file()
+
+    # search A is removed but search B still lists the same picture: it must survive
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_WALLHAVEN_TYPE, "url": search_b}), tmp_path, fetch=fetcher, now=1000.0
+    )
+    assert [s.status for s in statuses] == ["cached"]
+    assert image_file.is_file()
+    assert not (cache_dir / feed_stem_sidecar_name(search_a)).is_file()
+
+
+def test_refresh_wallhaven_offline_keeps_stale_images(tmp_path):
+    search_url = WALLHAVEN_SEARCH_BASE
+    img_a = "https://w.wallhaven.cc/wallpapers/ab.jpg"
+    fetcher = _FakeFetcher(**{search_url: _wallhaven_listing([img_a]), img_a: _png_bytes()})
+    profile = _profile_with({"type": WEB_WALLHAVEN_TYPE, "url": search_url})
+    first = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    assert first[0].status == "refreshed"
+
+    fetcher.by_url[search_url] = WebSourceFetchError("connection timed out")
+    statuses = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0 + 90_000.0, force_refresh=True)
+    assert [s.status for s in statuses] == ["stale-kept"]
+    assert "connection timed out" in statuses[0].detail
+    assert (web_source_cache_dir(tmp_path) / (web_source_stem(img_a) + ".png")).is_file()
+
+
+def test_refresh_wallhaven_empty_listing_reports_empty(tmp_path):
+    search_url = WALLHAVEN_SEARCH_BASE + "?q=nothing-found-here"
+    fetcher = _FakeFetcher(**{search_url: _wallhaven_listing([])})
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_WALLHAVEN_TYPE, "url": search_url}), tmp_path, fetch=fetcher, now=1000.0
+    )
+    assert [s.status for s in statuses] == ["empty"]
+    assert "no image URLs" in statuses[0].detail
+
+
+def test_refresh_wallhaven_dry_run_never_fetches(tmp_path):
+    search_url = WALLHAVEN_SEARCH_BASE
+    img_a = "https://w.wallhaven.cc/wallpapers/ab.jpg"
+    fetcher = _FakeFetcher(**{search_url: _wallhaven_listing([img_a]), img_a: _png_bytes()})
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_WALLHAVEN_TYPE, "url": search_url}),
+        tmp_path,
+        dry_run=True,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["skipped"]
+    assert fetcher.calls == []
+    assert not web_source_cache_dir(tmp_path).exists()
+
+    refresh_web_sources(
+        _profile_with({"type": WEB_WALLHAVEN_TYPE, "url": search_url}), tmp_path, fetch=fetcher, now=1000.0
+    )
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_WALLHAVEN_TYPE, "url": search_url}),
+        tmp_path,
+        dry_run=True,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["cached"]
+    assert "1 image(s) cached" in statuses[0].detail
+
+
+def test_refresh_wallhaven_image_failure_reported_but_others_downloaded(tmp_path):
+    search_url = WALLHAVEN_SEARCH_BASE
+    img_a = "https://w.wallhaven.cc/wallpapers/ab.jpg"
+    img_b = "https://w.wallhaven.cc/wallpapers/cd.png"
+    fetcher = _FakeFetcher(
+        **{search_url: _wallhaven_listing([img_a, img_b]), img_a: _png_bytes(), img_b: WebSourceFetchError("boom")}
+    )
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_WALLHAVEN_TYPE, "url": search_url}), tmp_path, fetch=fetcher, now=1000.0
+    )
+    assert [s.status for s in statuses] == ["refreshed"]
+    assert "1 downloaded" in statuses[0].detail
+    assert "1 failed: boom" in statuses[0].detail
+    cache_dir = web_source_cache_dir(tmp_path)
+    assert (cache_dir / (web_source_stem(img_a) + ".png")).is_file()
+    assert not any(p.name.startswith(web_source_stem(img_b)) for p in cache_dir.iterdir())
+
+
+def test_refresh_wallhaven_raises_when_cancelled(tmp_path):
+    search_url = WALLHAVEN_SEARCH_BASE
+    fetcher = _FakeFetcher(**{search_url: _wallhaven_listing([])})
+    with pytest.raises(WebSourceCancelled):
+        refresh_web_sources(
+            _profile_with({"type": WEB_WALLHAVEN_TYPE, "url": search_url}),
             tmp_path,
             fetch=fetcher,
             now=1000.0,

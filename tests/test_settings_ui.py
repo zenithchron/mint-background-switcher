@@ -349,6 +349,7 @@ def test_profile_context_stays_visible_on_every_settings_page(monkeypatch, tmp_p
                 app.web_url_entry,
                 app.web_add_url_button,
                 app.web_add_feed_button,
+                app.web_add_wallhaven_button,
                 app.web_remove_button,
                 app.web_refresh_button,
                 app.web_reveal_button,
@@ -3078,6 +3079,7 @@ def _assert_web_row_controls(app):
         app.web_url_entry,
         app.web_add_url_button,
         app.web_add_feed_button,
+        app.web_add_wallhaven_button,
         app.web_remove_button,
         app.web_refresh_button,
         app.web_reveal_button,
@@ -3235,6 +3237,95 @@ def test_settings_web_source_rejects_invalid_feed_url_and_duplicate(monkeypatch,
 
 
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_settings_add_wallhaven_button_adds_entry_and_persists(monkeypatch, tmp_path):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    monkeypatch.setattr(settings_ui.messagebox, "showinfo", lambda *_args, **_kwargs: None)
+    app = settings_ui.SettingsApp()
+
+    chosen = [
+        {"q": "landscape sunset", "atleast": "1920x1080", "colors": "0066cc,ea4c88", "sorting": "views"}
+    ]
+    monkeypatch.setattr(app, "_choose_wallhaven_search_fields", lambda: chosen.pop(0))
+
+    try:
+        app.update_idletasks()
+        app.update()
+        app.notebook.select(app.sources_tab)
+        app.update()
+
+        app.web_add_wallhaven_button.invoke()
+        app.update()
+        expected_url = (
+            "https://wallhaven.cc/api/v1/search"
+            "?q=landscape+sunset&atleast=1920x1080&colors=0066cc%2Cea4c88&sorting=views"
+        )
+        assert _web_source_rows(app) == [["Wallhaven", expected_url, "Default", "Not cached yet"]]
+        # The status line elides over STATUS_TEXT_LIMIT; the full URL stays in the row.
+        full_status = f"Added Wallhaven search: {expected_url} — choose Save Profile to keep this profile change."
+        limit = settings_ui.STATUS_TEXT_LIMIT
+        assert app.status_var.get() == full_status[: limit - 1].rstrip() + "…"
+
+        assert app._save_current() is True
+        saved = settings_ui.load_config().get_profile("Default")
+        assert saved.web_sources == [{"type": "wallhaven", "url": expected_url}]
+
+        # Reloading the profile shows the same typed row again.
+        app._load_profile("Default")
+        assert _web_source_rows(app) == [["Wallhaven", expected_url, "Default", "Not cached yet"]]
+    finally:
+        app.destroy()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_settings_add_wallhaven_cancel_invalid_and_duplicate(monkeypatch, tmp_path):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    monkeypatch.setattr(settings_ui.messagebox, "showinfo", lambda *_args, **_kwargs: None)
+    errors = []
+    monkeypatch.setattr(settings_ui.messagebox, "showerror", lambda title, message, **_kw: errors.append((title, message)))
+    app = settings_ui.SettingsApp()
+
+    # Cancellation (None) leaves the list untouched.
+    monkeypatch.setattr(app, "_choose_wallhaven_search_fields", lambda: None)
+    try:
+        app.update_idletasks()
+        app.update()
+        app.notebook.select(app.sources_tab)
+        app.update()
+
+        app.web_add_wallhaven_button.invoke()
+        app.update()
+        assert _web_source_rows(app) == []
+
+        # Invalid fields surface a dialog error and leave the list untouched.
+        monkeypatch.setattr(app, "_choose_wallhaven_search_fields", lambda: {"q": "", "atleast": "10x10", "colors": "", "sorting": ""})
+        app.web_add_wallhaven_button.invoke()
+        app.update()
+        assert errors and errors[-1][0] == "Invalid Wallhaven search"
+        assert "1920x1080" in errors[-1][1]
+        assert _web_source_rows(app) == []
+
+        # A valid add, then the same search again: duplicate is reported as status, not a row.
+        monkeypatch.setattr(
+            app, "_choose_wallhaven_search_fields", lambda: {"q": "landscape", "atleast": "", "colors": "", "sorting": ""}
+        )
+        app.web_add_wallhaven_button.invoke()
+        app.update()
+        search_url = "https://wallhaven.cc/api/v1/search?q=landscape"
+        assert _web_source_rows(app) == [["Wallhaven", search_url, "Default", "Not cached yet"]]
+
+        app.web_add_wallhaven_button.invoke()
+        app.update()
+        assert app.status_var.get() == f"That Wallhaven search is already listed: {search_url}"
+        assert len(app.web_sources_tree.get_children()) == 1
+    finally:
+        app.destroy()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
 def test_settings_remove_selected_web_source_handles_typed_rows(monkeypatch, tmp_path):
     monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
@@ -3251,18 +3342,20 @@ def test_settings_remove_selected_web_source_handles_typed_rows(monkeypatch, tmp
         app._web_sources_display = [
             (settings_ui.WEB_SOURCE_TYPE, "https://example.com/pic.jpg"),
             (settings_ui.WEB_FEED_TYPE, "https://example.com/gallery.rss"),
+            (settings_ui.WEB_WALLHAVEN_TYPE, "https://wallhaven.cc/api/v1/search?q=landscape"),
         ]
         app._refresh_web_sources_view()
         app.update()
 
         # Selecting the feed row removes exactly that typed entry.
         children = app.web_sources_tree.get_children()
-        assert len(children) == 2
+        assert len(children) == 3
         app.web_sources_tree.selection_set(children[1])
         app.web_remove_button.invoke()
         app.update()
         assert _web_source_rows(app) == [
-            ["Image URL", "https://example.com/pic.jpg", "Default", "Not cached yet"]
+            ["Image URL", "https://example.com/pic.jpg", "Default", "Not cached yet"],
+            ["Wallhaven", "https://wallhaven.cc/api/v1/search?q=landscape", "Default", "Not cached yet"],
         ]
 
         # Removing a middle row leaves no row behind for it.
