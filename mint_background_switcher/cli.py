@@ -104,6 +104,8 @@ def _print_result(result) -> None:
         print(f"post_switch={result.post_switch_note}")
     if result.shuffle_note:
         print(f"shuffle={result.shuffle_note}")
+    if getattr(result, "source_note", ""):
+        print(f"sources={result.source_note}")
     if getattr(result, "restore_note", ""):
         print(f"restored={result.restore_note}")
     if result.web_sources:

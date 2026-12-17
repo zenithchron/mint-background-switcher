@@ -26,6 +26,7 @@ Mint Background Switcher is a Linux Mint/Cinnamon wallpaper switcher for multi-m
 - Full **settings import / export** under **Settings → Storage → Import / Export / Reset** (and via the `export` / `import` / `reset-defaults` CLI commands): export every profile, folder, and per-profile option to a JSON file, restore a previous export with a single confirmed step, or reset everything to the factory default profile — the working-folder and web-proxy settings are kept; invalid import files are rejected without touching the current settings.
 - Optional **web proxy** for web picture sources and Public Collections downloads under **Settings → Storage → Web proxy** (or `web-proxy show | set | clear`): `host:port` or `http(s)://host:port`, saved for every profile; empty keeps the direct connection.
 - Cached SQLite discovery and database-backed no-repeat rotation for very large local libraries.
+- **Temporary source unavailability reporting**: when a source folder is missing or unreadable at the moment a switch happens (a pulled drive, an unmounted share), MBS reports it in one line — the **Save & Apply Now** dialog in Settings, the `mint-background-switcher next` output (`sources=…` line), and the background loop log — while rotation continues on the remaining sources (or the safe black fallback when none remain); `mint-background-switcher source list` reports an `available` state for each source, the diagnostics report lists per-profile unavailable sources, and the **Sources** help topic explains where to look. Disabled sources are intentionally offline and never reported, and the probe never raises, so a report can never break a switch.
 - User-triggered managed updates from Settings with versioned per-user installs, atomic activation, restart, and rollback.
 - Optional tray menu for quick actions.
 - Self-healing application menu entry: the "Mint Background Switcher" Cinnamon menu item runs `tray --restart` — it stops any running MBS background process (safe-start or tray, including hung ones that need SIGKILL) and then launches a fresh tray with its icon, so one click always yields exactly one working app.
@@ -60,6 +61,14 @@ Mint Background Switcher is a Linux Mint/Cinnamon wallpaper switcher for multi-m
 The Settings redesign is being delivered in independently verified increments. See the [product roadmap](ROADMAP.md) and [Settings UI redesign plan](docs/plans/settings-ui-redesign.md) for the implemented and planned work.
 
 ## Change log
+
+### 0.2.56 - 2026-12-17
+
+**Source availability reporting** (roadmap section 4, "handling temporary unavailability"): a source folder that is missing or unreadable when a switch happens (a pulled drive, an unmounted share) is now reported in one line instead of failing silently. The switch keeps running on the remaining sources — or applies the existing safe black fallback when none remain — and the note names every down source. It appears in the **Save & Apply Now** success dialog (and the safe-black-fallback dialog) in **Settings**, the `mint-background-switcher next` output (`sources=…` line), and the background loop log (scheduled tick and night-schedule resume). `mint-background-switcher source list` now includes an `available` flag per source, and the diagnostics report lists per profile the enabled local sources that are missing or unreadable right now. Disabled sources are intentionally offline and never reported, and the probe never raises, so a report can never break a switch. **Settings → Updates & About → Show Help… → Sources** explains where to see each source's state. Package version bumped to `0.2.56`.
+
+### 0.2.55 - 2026-12-16
+
+**Restore background** (JBS "clear the background" parity): before MBS applies its first wallpaper on a machine it records the desktop background that is set at that moment — image or solid color, via gsettings on Cinnamon, GNOME, and MATE — and keeps the snapshot in the runtime state. Restore it any time from the **Restore** button in the settings window's bottom toolbar, the tray **Restore Background** item, or `mint-background-switcher restore-background [--dry-run] [--profile NAME]`. A restore writes only the desktop backend; rotation, profile, history, and pause/black flags are untouched. Package version bumped to `0.2.55`.
 
 ### 0.2.54 - 2026-12-14
 

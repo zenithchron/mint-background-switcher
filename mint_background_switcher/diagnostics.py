@@ -31,6 +31,7 @@ from . import APP_NAME, __version__
 from .config import load_config
 from .desktop import detect_desktop
 from .hotkeys import HOTKEY_ACTIONS, hotkey_binding_for, registered_hotkey_actions
+from .library_index import root_availability_state
 from .monitor import detect_monitors
 from .paths import (
     application_desktop_file,
@@ -181,6 +182,20 @@ def _profiles_section() -> dict:
             }
             for entry in profile.web_sources
         ]
+        # Enabled local sources that are missing or unreadable right now
+        # (temporary-unavailability handling): disabled sources are
+        # intentionally offline and never reported here.
+        enabled_sources = [
+            *profile.enabled_shared_folders,
+            *(
+                folder
+                for folders in profile.enabled_monitor_folders.values()
+                for folder in folders
+            ),
+        ]
+        unavailable_sources = [
+            str(path) for path in enabled_sources if root_availability_state(str(path)) != "available"
+        ]
         profiles.append(
             {
                 "name": name,
@@ -189,6 +204,7 @@ def _profiles_section() -> dict:
                 "interval_minutes": profile.interval_minutes,
                 "fit_mode": profile.fit_mode,
                 "shared_sources": [str(path) for path in profile.shared_folders],
+                "unavailable_sources": unavailable_sources,
                 "monitor_sources": {
                     monitor: [str(path) for path in folders]
                     for monitor, folders in sorted(profile.monitor_folders.items())
@@ -434,6 +450,11 @@ def render_report(report: dict) -> str:
             for monitor, folders in (entry.get("monitor_sources") or {}).items():
                 add(f"  Monitor {monitor}: {len(folders)} folder(s)")
                 for path in folders:
+                    add(f"    - {path}")
+            unavailable = entry.get("unavailable_sources") or []
+            if unavailable:
+                add(f"  Unavailable sources (missing or unreadable right now): {len(unavailable)}")
+                for path in unavailable:
                     add(f"    - {path}")
             web = entry.get("web_sources") or []
             feeds = sum(1 for item in web if item.get("type") == "feed")

@@ -103,6 +103,29 @@ def _absolute(path: str | Path) -> Path:
     return Path(os.path.abspath(os.fspath(Path(path).expanduser())))
 
 
+def root_availability_state(root: str) -> str:
+    """Classify one configured source root as ``"available"`` or ``"unavailable"``.
+
+    A root is available when it exists and can currently be read as a source:
+    a readable file, or a directory that can be listed. Everything else —
+    missing paths, a path that is neither file nor directory, and directories
+    that cannot be listed — is unavailable. Never raises: an availability
+    probe must never take rotation down with it.
+    """
+    try:
+        if not root:
+            return "unavailable"
+        path = Path(root)
+        if path.is_file():
+            return "available" if os.access(path, os.R_OK) else "unavailable"
+        if path.is_dir():
+            with os.scandir(path):
+                return "available"
+        return "unavailable"
+    except OSError:
+        return "unavailable"
+
+
 def normalized_scan_roots(folders: Iterable[str]) -> tuple[str, ...]:
     """Canonicalize each configured root once and return a stable unique tuple."""
 

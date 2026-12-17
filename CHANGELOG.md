@@ -4,6 +4,19 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.56] - 2026-12-17
+
+### Added
+
+- **Source availability reporting** (roadmap section 4, "handling temporary unavailability"): a source folder that is missing or unreadable when a switch happens (a pulled drive, an unmounted share) is now reported in one line instead of failing silently. The switch keeps running on the remaining sources — or applies the existing safe black fallback when none remain — and the note names every down source: `1 of 2 sources unavailable: /media/drive; rotation continued with the remaining sources` or `All 2 sources unavailable: …; no usable sources remain`. It appears in the **Save & Apply Now** success dialog (**Settings**, including the safe-black-fallback dialog), the `mint-background-switcher next` output (`sources=…` line), and the background loop log at both switch points (scheduled tick and night-schedule resume). Disabled sources are intentionally offline and never reported, and the probe never raises, so an availability report can never break a switch.
+
+### Changed
+
+- `source list` (CLI and `service.list_shared_sources`) now includes `available` for each source, so `mint-background-switcher source list` shows at a glance which enabled sources are currently reachable — the same probe the Settings **Sources** page availability column uses, extended to single-picture sources and to the moment a switch actually runs.
+- The diagnostics report (Settings **Generate Diagnostics…** and `mint-background-switcher diagnostics`) now lists per profile the enabled local sources that are missing or unreadable right now (`unavailable_sources` in the JSON, an "Unavailable sources" block in the text report); profiles with nothing down are unchanged.
+- **Settings → Updates & About → Show Help… → Sources** explains the one-line report and where to see each source's state; `mint-background-switcher help sources` shows the same text.
+- Bumped the package version to `0.2.56`.
+
 ## [0.2.55] - 2026-12-16
 
 ### Added

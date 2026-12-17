@@ -48,7 +48,7 @@ from .images import (
     is_usable_image,
     scan_images,
 )
-from .library_index import IndexSnapshot, LibraryIndex, LibrarySelection, orientation_matches
+from .library_index import IndexSnapshot, LibraryIndex, LibrarySelection, orientation_matches, root_availability_state
 from .monitor import Monitor, detect_monitors, monitor_orientation, topology_fingerprint
 from .overlays import (
     OverlayPanel,
@@ -98,6 +98,10 @@ class SwitchResult:
     overlay_note: str = ""
     post_switch_note: str = ""
     shuffle_note: str = ""
+    # One-line report of enabled local sources that are currently missing or
+    # unreadable (temporary-unavailability handling); empty when everything
+    # the profile uses is reachable.
+    source_note: str = ""
     # Human-readable summary of what restore-background put back (the
     # recorded file or solid color); wallpaper is None for color restores.
     restore_note: str = ""
@@ -336,13 +340,18 @@ def remove_excluded_source_paths(profile_name: str | None, raw_paths: Iterable[s
 
 
 def list_shared_sources(profile_name: str | None = None) -> list[dict[str, object]]:
-    """The profile's shared sources (folders and single pictures) and their
-    enabled state. Read-only: a disabled source is still listed, with
-    ``enabled: false``."""
+    """The profile's shared sources (folders and single pictures), their
+    enabled state, and whether each one is currently reachable. Read-only: a
+    disabled source is still listed, with ``enabled: false``; an unavailable
+    source (missing or unreadable) is listed with ``available: false``."""
     profile = load_config(create=False).get_profile(profile_name)
     enabled = set(profile.enabled_shared_folders)
     return [
-        {"source": source, "enabled": source in enabled}
+        {
+            "source": source,
+            "enabled": source in enabled,
+            "available": root_availability_state(source) == "available",
+        }
         for source in profile.shared_folders
     ]
 
@@ -1243,6 +1252,54 @@ def _reject_unresponsive_collection(profile_name: str | None = None) -> None:
         )
 
 
+def _source_availability_note(profile: Profile) -> str:
+    """One-line report of the profile's enabled local sources that are down.
+
+    Temporary-unavailability handling: a source folder that is missing or
+    unreadable at switch time (pulled drive, unmounted share) is reported
+    here instead of failing silently — the switch itself still runs on the
+    remaining sources, or on the safe black fallback when none remain.
+    Disabled sources are intentionally offline and never reported. Returns
+    an empty string when every enabled source is available (or the profile
+    has no local sources at all). Never raises.
+    """
+    try:
+        sources = _profile_collection_folders(profile)
+        if not sources:
+            return ""
+        unavailable = [
+            source for source in sources if root_availability_state(source) != "available"
+        ]
+        if not unavailable:
+            return ""
+        listing = ", ".join(unavailable)
+        if len(unavailable) == len(sources):
+            return (
+                f"All {len(sources)} source{'s' if len(sources) != 1 else ''} unavailable: "
+                f"{listing}; no usable sources remain"
+            )
+        return (
+            f"{len(unavailable)} of {len(sources)} sources unavailable: {listing}; "
+            "rotation continued with the remaining sources"
+        )
+    except Exception:
+        return ""
+
+
+def _profile_source_note(profile_name: str | None) -> str:
+    """The source-availability note for a switch, loaded leniently.
+
+    The note is a report, not a gate: a problem reading the profile after
+    the switch already ran must never fail the switch, so every error path
+    yields the empty note instead.
+    """
+    try:
+        profile = load_config().get_profile(profile_name)
+    except Exception:
+        return ""
+    return _source_availability_note(profile)
+
+
 def switch_once(
     profile_name: str | None = None,
     *,
@@ -1271,6 +1328,7 @@ def switch_once(
             selection_scope.finish(error)
             raise
         selection_scope.finish(None)
+        result.source_note = _profile_source_note(profile_name)
         return result
     # Record the machine's pre-MBS background before the desktop is first
     # touched: the read must happen outside the state lock and before any
@@ -1298,6 +1356,7 @@ def switch_once(
     # applies no picture, and a command problem can never fail the switch.
     if result.action != "black-fallback":
         result.post_switch_note = _post_switch_note_for(profile_name)
+    result.source_note = _profile_source_note(profile_name)
     return result
 
 
@@ -2849,6 +2908,8 @@ def run_loop(
                         print(result.overlay_note, flush=True)
                     if result.post_switch_note:
                         print(result.post_switch_note, flush=True)
+                    if result.source_note:
+                        print(result.source_note, flush=True)
                 except CollectionUnavailableError as exc:
                     print(
                         f"{exc}; keeping the current wallpaper and retrying on the next tick",
@@ -2893,6 +2954,8 @@ def run_loop(
                         print(result.overlay_note, flush=True)
                     if result.post_switch_note:
                         print(result.post_switch_note, flush=True)
+                    if result.source_note:
+                        print(result.source_note, flush=True)
                 except CollectionUnavailableError as exc:
                     print(
                         f"{exc}; keeping the current wallpaper and retrying on the next tick",

@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -292,24 +293,33 @@ def test_source_disable_enable_list_round_trip(monkeypatch, tmp_path, capsys):
     cfg = Config(active_profile="P", profiles={"P": Profile(name="P", shared_folders=[folder, single])})
     save_config(cfg)
 
-    # list reports every shared source with its enabled state
+    # list reports every shared source with its enabled state and whether
+    # it is currently reachable (neither path exists yet, so both are
+    # unavailable)
     assert cli.main(["source", "list"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out == {
         "profile": "P",
         "shared_sources": [
-            {"source": folder, "enabled": True},
-            {"source": single, "enabled": True},
+            {"source": folder, "enabled": True, "available": False},
+            {"source": single, "enabled": True, "available": False},
         ],
     }
+
+    # creating the sources flips their availability live in the list
+    Path(folder).mkdir(parents=True, exist_ok=True)
+    Path(single).write_bytes(b"not-a-picture-yet")
+    assert cli.main(["source", "list"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert all(entry["available"] is True for entry in out["shared_sources"])
 
     # disable normalizes trailing slashes and reports the source as disabled
     assert cli.main(["source", "disable", f"{folder}/"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["changed"] == folder
     assert out["shared_sources"] == [
-        {"source": folder, "enabled": False},
-        {"source": single, "enabled": True},
+        {"source": folder, "enabled": False, "available": True},
+        {"source": single, "enabled": True, "available": True},
     ]
 
     # re-enabling restores the enabled state

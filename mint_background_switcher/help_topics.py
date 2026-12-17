@@ -85,7 +85,15 @@ Sources page (per profile):
 
 Sources are always read-only: MBS never writes into your folders. A
 mounted folder that stops answering shows as Unresponsive; that profile
-keeps rotating from its other sources.
+keeps rotating from its other sources. A source that is missing or
+unreadable when a switch happens (a pulled drive, an unmounted share) is
+reported in one line — the Apply dialog in Settings, the output of
+"mint-background-switcher next", and the background loop log — and the
+switch still runs on the remaining sources (or the safe black fallback
+when none remain). When the source comes back, it joins the rotation
+pool again on the next switch; the Sources page availability column and
+"mint-background-switcher source list" show each source's state at a
+glance.
 """,
     ),
     HelpTopic(

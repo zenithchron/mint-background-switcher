@@ -4684,6 +4684,9 @@ class SettingsApp(tk.Tk):
                         post_switch_note = getattr(result, "post_switch_note", "") or ""
                         if post_switch_note:
                             detail = f"{detail}\n\n{post_switch_note}"
+                        source_note = getattr(result, "source_note", "") or ""
+                        if source_note:
+                            detail = f"{detail}\n\n{source_note}"
                         messagebox.showinfo(title, detail, parent=self)
         except queue.Empty:
             pass
