@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - The settings window version label moved from the footer's right end to the profile-context bar, and the fixed 944×668 minimum layout stays verified under both ttk themes with the new **Restore...** toolbar button: every control remains inside the window.
+- Profile bar: the profile selector is a little narrower and the **Delete** button reads **Del**, so the bar (with the Unsaved indicator visible) fits the 944×668 minimum under CI fonts.
 - Bumped the package version to `0.2.55`.
 
 ## [0.2.54] - 2026-12-14

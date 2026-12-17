@@ -880,16 +880,16 @@ class SettingsApp(tk.Tk):
         self.profile_context_frame = ttk.LabelFrame(
             root,
             text="Profile and layout",
-            padding=(2, 4),
+            padding=(1, 2),
         )
         self.profile_context_frame.pack(fill=tk.X, pady=(0, 8))
-        ttk.Label(self.profile_context_frame, text="Profile:").grid(row=0, column=0, sticky="w")
+        ttk.Label(self.profile_context_frame, text="Profile").grid(row=0, column=0, sticky="w")
         self.profile_combo = ttk.Combobox(
             self.profile_context_frame,
             textvariable=self.profile_var,
             values=sorted(self.config_data.profiles),
             state="readonly",
-            width=7,
+            width=4,
         )
         self.profile_combo.grid(row=0, column=1, sticky="w", padx=(2, 4))
         self.profile_combo.bind("<<ComboboxSelected>>", self._on_profile_selected)
@@ -907,7 +907,7 @@ class SettingsApp(tk.Tk):
         self.profile_rename_button.grid(row=0, column=3, padx=0)
         self.profile_delete_button = ttk.Button(
             self.profile_context_frame,
-            text="Delete",
+            text="Del",
             command=self._delete_profile,
         )
         self.profile_delete_button.grid(row=0, column=4, padx=0)
@@ -2274,7 +2274,7 @@ class SettingsApp(tk.Tk):
         )
         self.about_button.pack(side=tk.RIGHT, padx=0)
         self.footer_version_label = ttk.Label(self.profile_context_frame, text=f"v{__version__}")
-        self.footer_version_label.grid(row=0, column=6, sticky="e", padx=4)
+        self.footer_version_label.grid(row=0, column=6, sticky="e", padx=1)
         self._refresh_rollback_button()
         self._refresh_update_status()
 
