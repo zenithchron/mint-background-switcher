@@ -2253,26 +2253,20 @@ class SettingsApp(tk.Tk):
             state=tk.DISABLED,
         )
         self.profile_revert_button.pack(side=tk.LEFT, padx=0)
-        self.black_button = ttk.Button(bottom, text="Black Screen", command=self._black_screen)
+        self.black_button = ttk.Button(bottom, text="Black", command=self._black_screen)
         self.black_button.pack(side=tk.LEFT, padx=0)
-        self.restore_background_button = ttk.Button(bottom, text="Restore...", command=self._restore_background)
+        self.restore_background_button = ttk.Button(bottom, text="Restore", command=self._restore_background)
         self.restore_background_button.pack(side=tk.LEFT, padx=0)
         self.export_button = ttk.Button(bottom, text="Save Wallpaper", command=self._export_current_wallpaper)
         self.export_button.pack(side=tk.LEFT, padx=0)
         self.current_pictures_button = ttk.Button(
             bottom,
-            text="View Pictures",
+            text="Pictures",
             command=self._view_current_pictures,
         )
         self.current_pictures_button.pack(side=tk.LEFT, padx=0)
         self.close_button = ttk.Button(bottom, text="Close", command=self._request_close)
         self.close_button.pack(side=tk.RIGHT, padx=0)
-        self.about_button = ttk.Button(
-            bottom,
-            text="About",
-            command=lambda: self.notebook.select(self.about_tab),
-        )
-        self.about_button.pack(side=tk.RIGHT, padx=0)
         self.footer_version_label = ttk.Label(self.profile_context_frame, text=f"v{__version__}")
         self.footer_version_label.grid(row=0, column=6, sticky="e", padx=1)
         self._refresh_rollback_button()

@@ -201,7 +201,6 @@ def test_profile_context_stays_visible_on_every_settings_page(monkeypatch, tmp_p
             app.export_button,
             app.current_pictures_button,
             app.footer_version_label,
-            app.about_button,
             app.close_button,
         )
         assert not is_descendant(app.profile_context_frame, app.sources_tab)
@@ -4934,7 +4933,6 @@ def test_settings_exposes_working_folder_controls_at_1024x768(monkeypatch, tmp_p
             app.apply_button,
             app.black_button,
             app.export_button,
-            app.about_button,
             app.close_button,
         ):
             assert widget.winfo_ismapped()

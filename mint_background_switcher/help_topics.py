@@ -194,7 +194,7 @@ Never Show Again page (per profile):
   inside a multi-picture layout).
 - The list shows every excluded picture; use Remove Selected or
   Clear All... to change it.
-- View Pictures (bottom bar) lists the sources of the current
+- Pictures (bottom bar) lists the sources of the current
   wallpaper with an [excluded] marker and a Never Show Again button
   for selected entries.
 
@@ -280,7 +280,7 @@ Updates & About page (shared by every profile):
   the page you are viewing.
 - Restore background: before MBS applied its first wallpaper it
   recorded the desktop background this machine had set (image or solid
-  color, on Cinnamon, GNOME, and MATE). The Restore... button in the
+  color, on Cinnamon, GNOME, and MATE). The Restore button in the
   bottom toolbar puts it back after a confirmation; it only changes the
   desktop, rotation keeps working, and it reports a one-line error when
   nothing is recorded, the recorded file is gone, or the recorded
