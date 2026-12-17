@@ -37,6 +37,12 @@ class RuntimeState:
     # anything) the welcome hint and tray "first run" item stay hidden even
     # if the config file is later deleted.
     first_run_seen: bool = False
+    # Snapshot of the desktop background that was set on this machine before
+    # MBS applied its first wallpaper (JBS "clear the background" parity).
+    # Recorded once, machine-wide, and restored by the restore-background
+    # action; None until the first switch records it (or on machines where
+    # the backend keeps no restorable state).
+    pre_mbs_background: dict[str, Any] | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "RuntimeState":
@@ -68,6 +74,7 @@ class RuntimeState:
             wallpaper_history=_parse_wallpaper_history(data.get("wallpaper_history")),
             last_topology=last_topology_raw if isinstance(last_topology_raw, str) and last_topology_raw else None,
             first_run_seen=bool(data.get("first_run_seen", False)),
+            pre_mbs_background=_parse_pre_mbs_background(data.get("pre_mbs_background")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -83,7 +90,30 @@ class RuntimeState:
             "wallpaper_history": self.wallpaper_history,
             "last_topology": self.last_topology,
             "first_run_seen": self.first_run_seen,
+            "pre_mbs_background": self.pre_mbs_background,
         }
+
+
+def _parse_pre_mbs_background(raw: Any) -> dict[str, Any] | None:
+    """Validate the pre-MBS background snapshot from a state dict.
+
+    Returns the snapshot only when it is a dict with a known ``desktop`` and
+    ``kind``; anything else (corrupt state, a future schema, or a hand-edited
+    file) is dropped to ``None`` so a bad value can never break the
+    restore-background action — it simply reports "nothing recorded".
+    """
+
+    if not isinstance(raw, dict):
+        return None
+    desktop = raw.get("desktop")
+    kind = raw.get("kind")
+    if not isinstance(desktop, str) or not desktop:
+        return None
+    if desktop not in {"cinnamon", "gnome", "mate"}:
+        return None
+    if kind not in {"image", "color"}:
+        return None
+    return raw
 
 
 def _parse_wallpaper_history(raw: Any) -> dict[str, list[dict[str, Any]]]:
@@ -122,6 +152,24 @@ def load_state(path: Path | None = None) -> RuntimeState:
         return RuntimeState()
     try:
         return RuntimeState.from_dict(locked_read_json(path))
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        return RuntimeState()
+
+
+def load_state_unlocked(path: Path | None = None) -> RuntimeState:
+    """Lock-free variant of :func:`load_state` for best-effort pre-checks.
+
+    The state file is replaced atomically, so an unlocked read always sees a
+    complete snapshot — either the previous or the next one. Use only for
+    reads that must never block behind a slow :func:`state_transaction`
+    (e.g. privacy actions that run before the state lock is taken); the
+    mutation still needs the transaction lock to stay correct.
+    """
+    path = path or state_file()
+    if not path.exists():
+        return RuntimeState()
+    try:
+        return RuntimeState.from_dict(read_json_unlocked(path))
     except (OSError, json.JSONDecodeError, TypeError, ValueError):
         return RuntimeState()
 

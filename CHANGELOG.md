@@ -4,6 +4,17 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.55] - 2026-12-16
+
+### Added
+
+- **Restore background** (JBS "clear the background" parity): before MBS applies its first wallpaper on a machine (a rotation tick, **Save & Apply Now**, `next`, **Black screen**, `resume`, or `shuffle-monitor`) it records the desktop background that is set at that moment — image or solid color, via gsettings on Cinnamon, GNOME, and MATE (GNOME also records its dark picture-URI variant) — and keeps the snapshot in the runtime state. Restore it any time from the **Restore...** button in the settings window's bottom toolbar (with a confirmation dialog and success/error feedback), the tray **Restore Background** item, or `mint-background-switcher restore-background [--dry-run] [--profile NAME]`. A restore writes only the desktop backend: it touches no rotation state, profile, history, or pause/black flags, and MBS keeps working afterwards. With nothing recorded (unsupported desktop or a cleared record), a recorded file that is no longer present, or a session desktop that differs from the recorded one, every path reports a one-line error (CLI exits 1), and `--dry-run` previews the target without writing anything.
+
+### Changed
+
+- The settings window version label moved from the footer's right end to the profile-context bar, and the fixed 944×668 minimum layout stays verified under both ttk themes with the new **Restore...** toolbar button: every control remains inside the window.
+- Bumped the package version to `0.2.55`.
+
 ## [0.2.54] - 2026-12-14
 
 ### Added

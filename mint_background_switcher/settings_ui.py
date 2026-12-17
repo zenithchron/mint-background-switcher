@@ -67,6 +67,9 @@ from .images import SUPPORTED_EXTENSIONS, SUPPORTED_TYPE_NAMES, is_usable_image
 from .monitor import Monitor, detect_monitors
 from .paths import config_file
 from .service import (
+    NoRestorableBackgroundError,
+    RestorableBackgroundMissingError,
+    RestorableBackgroundMismatchError,
     SwitchCancelled,
     black_screen,
     clear_excluded_images,
@@ -76,6 +79,7 @@ from .service import (
     get_excluded_images,
     refresh_web_sources_now,
     remove_excluded_images,
+    restore_background,
     save_current_wallpaper,
     set_web_proxy,
     switch_once,
@@ -97,7 +101,7 @@ from .sources import (
     web_source_cached_count,
     web_source_cache_dir,
 )
-from .state import is_first_run, mark_first_run_seen
+from .state import is_first_run, load_state_unlocked, mark_first_run_seen
 from .overlays import (
     DEFAULT_OVERLAY_CALENDAR_POSITION,
     MAX_NO_DRAW_ZONES,
@@ -714,6 +718,10 @@ class SettingsApp(tk.Tk):
         self._diagnostics_busy = False
         # The in-flight diagnostics collection thread, joined on completion.
         self._diagnostics_worker: threading.Thread | None = None
+        # Set while the restore-background worker thread re-applies the
+        # recorded pre-MBS desktop background.
+        self._restore_background_busy = False
+        self._restore_background_worker: threading.Thread | None = None
         # The most recent report shown in the diagnostics window.
         self._diagnostics_report: dict | None = None
         # First-run state must be captured before load_config() below, which
@@ -2247,6 +2255,8 @@ class SettingsApp(tk.Tk):
         self.profile_revert_button.pack(side=tk.LEFT, padx=0)
         self.black_button = ttk.Button(bottom, text="Black Screen", command=self._black_screen)
         self.black_button.pack(side=tk.LEFT, padx=0)
+        self.restore_background_button = ttk.Button(bottom, text="Restore...", command=self._restore_background)
+        self.restore_background_button.pack(side=tk.LEFT, padx=0)
         self.export_button = ttk.Button(bottom, text="Save Wallpaper", command=self._export_current_wallpaper)
         self.export_button.pack(side=tk.LEFT, padx=0)
         self.current_pictures_button = ttk.Button(
@@ -2263,8 +2273,8 @@ class SettingsApp(tk.Tk):
             command=lambda: self.notebook.select(self.about_tab),
         )
         self.about_button.pack(side=tk.RIGHT, padx=0)
-        self.footer_version_label = ttk.Label(bottom, text=f"v{__version__}")
-        self.footer_version_label.pack(side=tk.RIGHT, padx=(0, 2))
+        self.footer_version_label = ttk.Label(self.profile_context_frame, text=f"v{__version__}")
+        self.footer_version_label.grid(row=0, column=6, sticky="e", padx=4)
         self._refresh_rollback_button()
         self._refresh_update_status()
 
@@ -4107,6 +4117,7 @@ class SettingsApp(tk.Tk):
             or self._optional_attr("_migration_busy", False)
             or self._optional_attr("_collection_busy", False)
             or self._optional_attr("_web_refresh_busy", False)
+            or self._optional_attr("_restore_background_busy", False)
         )
 
     def _refresh_worker_controls(self) -> None:
@@ -4130,6 +4141,7 @@ class SettingsApp(tk.Tk):
             self.collections_browse_button,
             self.collections_download_button,
             self.black_button,
+            self.restore_background_button,
             self.export_button,
             self.export_settings_button,
             self.import_settings_button,
@@ -4617,6 +4629,33 @@ class SettingsApp(tk.Tk):
                         )
                     else:
                         self._show_diagnostics_report(result)
+                    continue
+                if kind == "restore-background-done":
+                    if self._restore_background_worker is not None:
+                        self._restore_background_worker.join()
+                    self._restore_background_worker = None
+                    self._restore_background_busy = False
+                    self._refresh_worker_controls()
+                    if error is not None:
+                        if isinstance(error, SwitchCancelled):
+                            self._set_status("Restore cancelled.")
+                        elif isinstance(
+                            error,
+                            (
+                                NoRestorableBackgroundError,
+                                RestorableBackgroundMissingError,
+                                RestorableBackgroundMismatchError,
+                            ),
+                        ):
+                            self._set_status(str(error))
+                            messagebox.showwarning("Restore Background", str(error), parent=self)
+                        else:
+                            self._set_status("Restore failed; see the error dialog.")
+                            messagebox.showerror("Restore Background failed", str(error), parent=self)
+                    else:
+                        note = getattr(result, "restore_note", "") or "Background restored."
+                        self._set_status(note)
+                        messagebox.showinfo("Background restored", note, parent=self)
                     continue
                 if kind in {"apply-done", "black-done"}:
                     if self._apply_worker is not None:
@@ -5269,6 +5308,13 @@ class SettingsApp(tk.Tk):
                 parent=self,
             )
             return
+        if self._optional_attr("_restore_background_busy", False):
+            messagebox.showinfo(
+                "Restore in progress",
+                "Keep Settings open until the background restore finishes.",
+                parent=self,
+            )
+            return
         if self.profile_is_dirty():
             name = self.profile_var.get()
             save = messagebox.askyesnocancel(
@@ -5555,6 +5601,63 @@ class SettingsApp(tk.Tk):
         except Exception:
             self._apply_worker = None
             self._set_apply_busy(False)
+            raise
+
+    def _restore_background(self) -> None:
+        """Re-apply the desktop background recorded before MBS's first apply.
+
+        The "no record yet" case is answered on the GUI thread (a state-file
+        read) so the user gets immediate feedback; the real work — which
+        writes desktop settings — runs in a worker like every other
+        desktop-touching action.
+        """
+
+        if self._any_worker_busy() or self._restore_background_busy:
+            return
+        try:
+            # Unlocked read: the GUI thread must not block behind a slow
+            # state_transaction (e.g. an in-flight save-current copy). The
+            # worker re-checks under the lock anyway.
+            recorded = load_state_unlocked().pre_mbs_background
+        except Exception:
+            recorded = None
+        if recorded is None:
+            self._set_status(
+                "No pre-MBS background is recorded on this machine yet. "
+                "MBS records the desktop background before its first apply; "
+                "apply a wallpaper, then restore it from here."
+            )
+            return
+        if not messagebox.askyesno(
+            "Restore Background",
+            "Put back the desktop background that was set before MBS applied "
+            "its first wallpaper?\n\nThis changes what is shown on your desktop "
+            "now; rotation and the current profile are left untouched.",
+            parent=self,
+        ):
+            return
+        self._restore_background_busy = True
+        self.restore_background_button.state(["disabled"])
+        self.close_button.state(["disabled"])
+        self._set_status("Restoring the pre-MBS background...")
+
+        def run() -> None:
+            try:
+                result = restore_background()
+            except Exception as exc:
+                self._operation_results.put(("restore-background-done", None, exc))
+            else:
+                self._operation_results.put(("restore-background-done", result, None))
+
+        worker = threading.Thread(target=run, name="mbs-settings-restore-background", daemon=False)
+        self._restore_background_worker = worker
+        try:
+            worker.start()
+        except Exception:
+            self._restore_background_worker = None
+            self._restore_background_busy = False
+            self._refresh_worker_controls()
+            self._set_status("Ready.")
             raise
 
 

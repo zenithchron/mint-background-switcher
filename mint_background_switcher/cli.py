@@ -36,7 +36,10 @@ from .sources import (
 from .service import (
     NoCurrentWallpaperError,
     NoPreviousWallpaperError,
+    NoRestorableBackgroundError,
     NoShufflableMonitorsError,
+    RestorableBackgroundMissingError,
+    RestorableBackgroundMismatchError,
     ShuffleNotApplicableError,
     add_excluded_source_paths,
     add_wallhaven_search,
@@ -52,6 +55,7 @@ from .service import (
     refresh_web_sources_now,
     remove_excluded_source_paths,
     remove_web_source,
+    restore_background,
     resume,
     run_loop,
     save_current_wallpaper,
@@ -85,7 +89,7 @@ def _monitor_to_dict(monitor) -> dict:
 def _print_result(result) -> None:
     print(f"action={result.action}")
     print(f"profile={result.profile}")
-    print(f"wallpaper={result.wallpaper}")
+    print(f"wallpaper={result.wallpaper if result.wallpaper is not None else '-'}")
     print(f"monitors={len(result.monitors)}")
     if result.images:
         print("images:")
@@ -100,6 +104,8 @@ def _print_result(result) -> None:
         print(f"post_switch={result.post_switch_note}")
     if result.shuffle_note:
         print(f"shuffle={result.shuffle_note}")
+    if getattr(result, "restore_note", ""):
+        print(f"restored={result.restore_note}")
     if result.web_sources:
         print("web_sources:")
         for status in result.web_sources:
@@ -141,6 +147,10 @@ def build_parser() -> argparse.ArgumentParser:
     black = sub.add_parser("black-screen", help="Set all monitors black and pause rotation")
     black.add_argument("--profile")
     black.add_argument("--dry-run", action="store_true")
+
+    restore = sub.add_parser("restore-background", help="Restore the desktop background that was set before MBS applied its first wallpaper")
+    restore.add_argument("--profile")
+    restore.add_argument("--dry-run", action="store_true")
 
     sub.add_parser("pause", help="Pause rotation")
     sub.add_parser("pause-toggle", help="Toggle rotation pause/resume without switching pictures")
@@ -459,6 +469,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "black-screen":
         _print_result(black_screen(args.profile, dry_run=args.dry_run))
+        return 0
+    if args.command == "restore-background":
+        try:
+            _print_result(restore_background(args.profile, dry_run=args.dry_run))
+        except (
+            NoRestorableBackgroundError,
+            RestorableBackgroundMissingError,
+            RestorableBackgroundMismatchError,
+        ) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         return 0
     if args.command == "pause":
         state = pause()

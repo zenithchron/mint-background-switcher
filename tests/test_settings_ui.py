@@ -197,6 +197,7 @@ def test_profile_context_stays_visible_on_every_settings_page(monkeypatch, tmp_p
             app.apply_button,
             app.profile_revert_button,
             app.black_button,
+            app.restore_background_button,
             app.export_button,
             app.current_pictures_button,
             app.footer_version_label,
@@ -6946,5 +6947,124 @@ def test_settings_start_at_login_toggle_writes_and_removes_tray_entry(monkeypatc
         app._toggle_autostart()
         assert not entry.exists()
         assert "Start at login disabled" in app.status_var.get()
+    finally:
+        app.destroy()
+
+
+def _seed_pre_mbs_background() -> None:
+    from mint_background_switcher.state import RuntimeState, save_state
+
+    state = RuntimeState()
+    state.pre_mbs_background = {
+        "desktop": "cinnamon",
+        "kind": "image",
+        "picture_uri": "file:///home/user/bg.png",
+        "picture_options": "spanned",
+    }
+    save_state(state)
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_restore_background_reports_missing_record_without_worker(monkeypatch, tmp_path):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    app = settings_ui.SettingsApp()
+    try:
+        app.notebook.select(app.about_tab)
+        app.update_idletasks()
+        app.update()
+        assert app.restore_background_button.winfo_ismapped()
+
+        app._restore_background()
+        app.update()
+
+        assert app._restore_background_busy is False
+        assert app._restore_background_worker is None
+        assert "No pre-MBS background is recorded" in app.status_var.get()
+    finally:
+        app.destroy()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_restore_background_decline_leaves_desktop_untouched(monkeypatch, tmp_path):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    _seed_pre_mbs_background()
+    app = settings_ui.SettingsApp()
+    calls = []
+    try:
+        monkeypatch.setattr(
+            settings_ui,
+            "restore_background",
+            lambda **_kw: calls.append(1) or SimpleNamespace(restore_note="restored image /home/user/bg.png on cinnamon"),
+        )
+        monkeypatch.setattr(settings_ui.messagebox, "askyesno", lambda *a, **k: False)
+
+        app._restore_background()
+        app.update()
+
+        assert calls == []
+        assert app._restore_background_busy is False
+        assert app._restore_background_worker is None
+    finally:
+        app.destroy()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_restore_background_worker_reports_result_on_tk_thread(monkeypatch, tmp_path):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    _seed_pre_mbs_background()
+    app = settings_ui.SettingsApp()
+    messages = []
+    try:
+        result = SimpleNamespace(restore_note="restored image /home/user/bg.png on cinnamon")
+        monkeypatch.setattr(settings_ui, "restore_background", lambda **_kw: result)
+        monkeypatch.setattr(settings_ui.messagebox, "askyesno", lambda *a, **k: True)
+        monkeypatch.setattr(
+            settings_ui.messagebox,
+            "showinfo",
+            lambda title, message, **_kw: messages.append((title, message)),
+        )
+
+        app._restore_background()
+        assert app._restore_background_busy is True
+        _pump_until(app, lambda: not app._restore_background_busy)
+
+        assert app._restore_background_worker is None
+        assert messages == [("Background restored", "restored image /home/user/bg.png on cinnamon")]
+        assert app.status_var.get() == "restored image /home/user/bg.png on cinnamon"
+    finally:
+        app.destroy()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_restore_background_worker_reports_known_error(monkeypatch, tmp_path):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    _seed_pre_mbs_background()
+    app = settings_ui.SettingsApp()
+    warnings = []
+    try:
+        def fake_restore(**_kw):
+            raise settings_ui.NoRestorableBackgroundError("No pre-MBS background was recorded on this machine.")
+
+        monkeypatch.setattr(settings_ui, "restore_background", fake_restore)
+        monkeypatch.setattr(settings_ui.messagebox, "askyesno", lambda *a, **k: True)
+        monkeypatch.setattr(
+            settings_ui.messagebox,
+            "showwarning",
+            lambda title, message, **_kw: warnings.append((title, message)),
+        )
+
+        app._restore_background()
+        _pump_until(app, lambda: not app._restore_background_busy)
+
+        assert warnings == [("Restore Background", "No pre-MBS background was recorded on this machine.")]
+        assert app.status_var.get().startswith("No pre-MBS background")
     finally:
         app.destroy()

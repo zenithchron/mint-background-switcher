@@ -33,7 +33,7 @@ from .config import (
     in_night_window,
     load_config,
 )
-from .desktop import DesktopSetter
+from .desktop import DesktopSetter, background_snapshot_path, read_background
 from .images import (
     ImageDecodeError,
     apply_effect,
@@ -78,6 +78,7 @@ from .state import (
     RuntimeState,
     draw_many,
     load_state,
+    load_state_unlocked,
     state_transaction,
 )
 from .storage import atomic_write_json_unlocked, locked_file, lock_path_for, read_json_unlocked
@@ -87,7 +88,7 @@ from .working_storage import ensure_configured_working_directory
 @dataclass(slots=True)
 class SwitchResult:
     profile: str
-    wallpaper: Path
+    wallpaper: Path | None
     images: list[str]
     monitors: list[Monitor]
     applied: bool
@@ -97,6 +98,9 @@ class SwitchResult:
     overlay_note: str = ""
     post_switch_note: str = ""
     shuffle_note: str = ""
+    # Human-readable summary of what restore-background put back (the
+    # recorded file or solid color); wallpaper is None for color restores.
+    restore_note: str = ""
 
 
 # The post-switch command runs synchronously after a new wallpaper is applied;
@@ -127,6 +131,18 @@ class NoPreviousWallpaperError(RuntimeError):
 
 class NoCurrentWallpaperError(RuntimeError):
     """Raised when "redraw-current" is requested but nothing applicable is recorded."""
+
+
+class NoRestorableBackgroundError(RuntimeError):
+    """Raised when restore-background is requested but no pre-MBS background was recorded."""
+
+
+class RestorableBackgroundMissingError(RuntimeError):
+    """Raised when the recorded background file no longer exists."""
+
+
+class RestorableBackgroundMismatchError(RuntimeError):
+    """Raised when the recorded background was set on a different desktop backend."""
 
 
 def current_source_images() -> list[Path]:
@@ -922,6 +938,61 @@ def _push_previous_history(
     state.wallpaper_history[profile_name] = history
 
 
+def _mbs_never_applied(state: RuntimeState) -> bool:
+    """True while MBS has not yet applied a wallpaper on this machine.
+
+    The pre-MBS background is whatever the desktop shows *before* the first
+    apply, so once a wallpaper or history entry exists the desktop value no
+    longer qualifies and recording must stop (restoring would put back an
+    MBS-generated file instead of the user's original background).
+    """
+
+    return state.last_wallpaper is None and not any(state.wallpaper_history.values())
+
+
+def _maybe_read_pre_mbs_background() -> dict[str, Any] | None:
+    """Best-effort desktop background read for first-apply recording.
+
+    Runs before the caller touches the desktop (and outside the state
+    lock), so the value read is the genuine pre-MBS one. Never raises: a
+    headless machine, a missing gsettings, or an unsupported backend simply
+    yields ``None`` and the recording is skipped.
+
+    The pre-check reads the state file *without* the lock: the file is
+    replaced atomically, so an unlocked read is always consistent, and this
+    must never block a privacy action behind a slow ``state_transaction``
+    (e.g. an in-flight save-current copy). The double check inside
+    :func:`_record_pre_mbs_background` runs under the lock and is what
+    actually prevents recording a stale value.
+    """
+
+    try:
+        state = load_state_unlocked()
+    except Exception:
+        return None
+    if state.pre_mbs_background is not None or not _mbs_never_applied(state):
+        return None
+    try:
+        return read_background()
+    except Exception:
+        return None
+
+
+def _record_pre_mbs_background(state: RuntimeState, snapshot: dict[str, Any] | None) -> None:
+    """Store the pre-MBS snapshot, re-checked under the state lock.
+
+    Called inside the caller's :func:`state_transaction` so the double-check
+    (already recorded / MBS already applied) holds against a concurrent
+    first apply in another process.
+    """
+
+    if snapshot is None or state.pre_mbs_background is not None:
+        return
+    if not _mbs_never_applied(state):
+        return
+    state.pre_mbs_background = snapshot
+
+
 def _compact_previous_history(
     state: RuntimeState,
     working_directory: Path,
@@ -1201,8 +1272,13 @@ def switch_once(
             raise
         selection_scope.finish(None)
         return result
+    # Record the machine's pre-MBS background before the desktop is first
+    # touched: the read must happen outside the state lock and before any
+    # apply, and only while MBS has never applied a wallpaper here.
+    pre_mbs_snapshot = _maybe_read_pre_mbs_background()
     try:
         with state_transaction() as state:
+            _record_pre_mbs_background(state, pre_mbs_snapshot)
             result = _switch_once_with_state(
                 profile_name,
                 state,
@@ -1891,6 +1967,9 @@ def black_screen(
 
     _cancel_if_requested(cancelled)
     supports_solid_black = setter.supports_solid_black(profile.desktop)
+    # First apply on this machine may be a black screen: read the real
+    # desktop background before the first apply_black below overwrites it.
+    pre_mbs_snapshot = _maybe_read_pre_mbs_background()
     _cancel_if_requested(cancelled)
     if supports_solid_black:
         # Privacy action first: do not wait behind a slow save-current copy. Reapply
@@ -1900,6 +1979,7 @@ def black_screen(
     # Hold the state lock before touching the live black cache file. This keeps
     # save-current snapshots stable and serializes black-screen with rotations.
     with state_transaction() as state:
+        _record_pre_mbs_background(state, pre_mbs_snapshot)
         if supports_solid_black:
             setter.apply_black(None, profile.desktop)
             monitors = detect_monitors()
@@ -2036,6 +2116,71 @@ def previous_wallpaper(
         applied=True,
         action="previous",
         lockscreen_note=lockscreen_note,
+    )
+
+
+def restore_background(
+    profile_name: str | None = None,
+    *,
+    dry_run: bool = False,
+    cancelled: Callable[[], bool] | None = None,
+) -> SwitchResult:
+    """Put back the background this machine had before MBS applied anything.
+
+    JBS "clear the background" parity, in reverse: the desktop background
+    that was set on this machine before the first MBS apply (image or solid
+    color) is recorded on that first apply, and this action re-applies it.
+    MBS keeps working afterwards — the restore only touches the desktop
+    backend, the rotation state and profile are left as they were.
+    """
+
+    _cancel_if_requested(cancelled)
+    # Read-only by design: a plain load keeps --dry-run from rewriting the
+    # state file, and no state lock is held across the gsettings writes.
+    state = load_state()
+    cfg = load_config()
+    profile = cfg.get_profile(profile_name or state.active_profile)
+    snapshot = state.pre_mbs_background
+    setter = DesktopSetter(dry_run=dry_run)
+    if snapshot is None:
+        raise NoRestorableBackgroundError(
+            "no pre-MBS background was recorded on this machine; MBS "
+            "records the desktop background that was set before its "
+            "first apply, but that record is empty (unsupported desktop, "
+            "or the record was cleared)"
+        )
+    recorded = str(snapshot.get("desktop") or "")
+    if recorded and recorded != setter.resolve_desktop("auto"):
+        raise RestorableBackgroundMismatchError(
+            f"the recorded background was set on desktop {recorded!r}, "
+            f"but this session is running {setter.resolve_desktop('auto')!r}; "
+            "restore it from the desktop where MBS first ran"
+        )
+    kind = str(snapshot.get("kind"))
+    if kind == "image":
+        record_path = background_snapshot_path(snapshot)
+        if record_path is None or not record_path.is_file():
+            raise RestorableBackgroundMissingError(
+                f"the recorded background file is no longer on this machine: "
+                f"{record_path}"
+            )
+        restore_note = f"image {record_path}"
+    else:
+        restore_note = f"solid color {snapshot.get('primary_color') or '#00000000'}"
+    _cancel_if_requested(cancelled)
+    targets = setter.apply_background(snapshot)
+    monitors = detect_monitors()
+    # The restore is a one-shot desktop write: no rotation state, no
+    # history, no black flag changes. last_wallpaper keeps describing the
+    # MBS wallpaper (if any) so "redraw-current" still works afterwards.
+    return SwitchResult(
+        profile.name,
+        None,
+        [],
+        monitors,
+        applied=not dry_run,
+        action="restore-background",
+        restore_note=f"restored {restore_note} on {' + '.join(targets)}",
     )
 
 

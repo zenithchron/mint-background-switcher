@@ -12,7 +12,7 @@ import time
 from .autostart import disable_autostart, enable_autostart, tray_command
 from .config import load_config, save_config
 from .hotkeys import source_wrapper_argv
-from .service import SwitchCancelled, black_screen, pause, previous_wallpaper, redraw_current, shuffle_monitor_assignments, switch_once
+from .service import SwitchCancelled, black_screen, pause, previous_wallpaper, redraw_current, restore_background, shuffle_monitor_assignments, switch_once
 from .state import is_first_run, load_state
 
 TRAY_ICON_CANDIDATES = (
@@ -261,6 +261,10 @@ class TrayApp:
         item_black.connect("activate", self._black)
         menu.append(item_black)
 
+        item_restore = Gtk.MenuItem(label="Restore Background")
+        item_restore.connect("activate", self._restore_background)
+        menu.append(item_restore)
+
         item_cached = Gtk.MenuItem(label="Cached Pictures")
         item_cached.connect("activate", self._cached_pictures)
         menu.append(item_cached)
@@ -333,6 +337,10 @@ class TrayApp:
     def _black(self, *_):
         self.rotation_runner.cancel()
         self._run_action(black_screen)
+
+    def _restore_background(self, *_):
+        self.rotation_runner.cancel()
+        self._run_action(restore_background)
 
     def _profile(self, _item, profile_name: str):
         cfg = load_config()

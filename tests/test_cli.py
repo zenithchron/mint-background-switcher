@@ -1,9 +1,15 @@
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from mint_background_switcher import __version__, cli
 from mint_background_switcher.cli import build_parser
+from mint_background_switcher.service import (
+    NoRestorableBackgroundError,
+    RestorableBackgroundMismatchError,
+    RestorableBackgroundMissingError,
+)
 
 
 def test_version_flag_reports_package_version(capsys):
@@ -323,3 +329,104 @@ def test_source_disable_enable_list_round_trip(monkeypatch, tmp_path, capsys):
     assert cli.main(["source", "list"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert all(entry["enabled"] for entry in out["shared_sources"])
+
+
+def _restore_result(restore_note: str, applied: bool = True) -> SimpleNamespace:
+    return SimpleNamespace(
+        action="restore-background",
+        profile="P",
+        wallpaper=None,
+        monitors=[object(), object()],
+        images=[],
+        applied=applied,
+        lockscreen_note=None,
+        overlay_note=None,
+        post_switch_note=None,
+        shuffle_note=None,
+        restore_note=restore_note,
+        web_sources=None,
+    )
+
+
+def test_restore_background_command_prints_result(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(
+        cli,
+        "restore_background",
+        lambda *a, **kw: _restore_result("restored image /home/user/bg.png on cinnamon"),
+    )
+
+    assert cli.main(["restore-background"]) == 0
+    out = capsys.readouterr().out
+    assert "action=restore-background" in out
+    assert "wallpaper=-" in out
+    assert "monitors=2" in out
+    assert "applied=True" in out
+    assert "restored=restored image /home/user/bg.png on cinnamon" in out
+
+
+def test_restore_background_command_passes_profile_and_dry_run(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    calls = []
+
+    def fake_restore(profile, *, dry_run):
+        calls.append((profile, dry_run))
+        return _restore_result("dry-run-restore:cinnamon:image", applied=False)
+
+    monkeypatch.setattr(cli, "restore_background", fake_restore)
+
+    assert cli.main(["restore-background", "--profile", "P", "--dry-run"]) == 0
+    assert calls == [("P", True)]
+    assert "applied=False" in capsys.readouterr().out
+
+
+def test_restore_background_command_reports_no_record(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+
+    def fake_restore(*_a, **_kw):
+        raise NoRestorableBackgroundError("No pre-MBS background was recorded on this machine.")
+
+    monkeypatch.setattr(cli, "restore_background", fake_restore)
+
+    assert cli.main(["restore-background"]) == 1
+    captured = capsys.readouterr()
+    assert "error: No pre-MBS background was recorded on this machine." in captured.err
+    assert captured.out == ""
+
+
+def test_restore_background_command_reports_missing_file(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+
+    def fake_restore(*_a, **_kw):
+        raise RestorableBackgroundMissingError("Recorded background file is missing: /home/user/bg.png")
+
+    monkeypatch.setattr(cli, "restore_background", fake_restore)
+
+    assert cli.main(["restore-background"]) == 1
+    assert "error: Recorded background file is missing: /home/user/bg.png" in capsys.readouterr().err
+
+
+def test_restore_background_command_reports_desktop_mismatch(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+
+    def fake_restore(*_a, **_kw):
+        raise RestorableBackgroundMismatchError(
+            "The recorded background was set on a different desktop (mate, current: cinnamon)."
+        )
+
+    monkeypatch.setattr(cli, "restore_background", fake_restore)
+
+    assert cli.main(["restore-background"]) == 1
+    assert "different desktop" in capsys.readouterr().err
+
+
+def test_parser_accepts_restore_background_subcommand():
+    args = build_parser().parse_args(["restore-background", "--profile", "P", "--dry-run"])
+    assert args.command == "restore-background"
+    assert args.profile == "P"
+    assert args.dry_run is True

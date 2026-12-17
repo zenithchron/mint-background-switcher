@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,6 +32,17 @@ class LockscreenMirrorResult:
 
 def file_uri(path: str | Path) -> str:
     return Path(path).expanduser().resolve().as_uri()
+
+
+def _uri_to_path(uri: str) -> Path | None:
+    """Turn a ``file://`` URI back into a local path (None when unparseable)."""
+
+    try:
+        if not uri.startswith("file://"):
+            return None
+        return Path(urllib.parse.unquote(urllib.parse.urlparse(uri).path))
+    except (ValueError, OSError):
+        return None
 
 
 def open_desktop_target(target: Path, *, failure_subject: str, recovery: str) -> Path:
@@ -133,12 +145,102 @@ def detect_desktop() -> str:
     return "unknown"
 
 
+def _read_solid_color(schema: str) -> dict | None:
+    primary = _get_gsettings(schema, "primary-color")
+    secondary = _get_gsettings(schema, "secondary-color")
+    shading = _get_gsettings(schema, "color-shading-type")
+    if not isinstance(primary, str) or not primary:
+        return None
+    return {
+        "primary_color": primary,
+        "secondary_color": secondary if isinstance(secondary, str) else primary,
+        # "horizontal" is the schema default for both backends; an empty read
+        # falls back to it (any other value would fail the later gsettings set).
+        "color_shading_type": shading if isinstance(shading, str) and shading else "horizontal",
+    }
+
+
+def read_background(desktop: str = "auto") -> dict | None:
+    """Read the desktop background the backend currently shows.
+
+    Returns a snapshot dict — ``{"desktop", "kind": "image"|"color", ...}``
+    — that :meth:`DesktopSetter.apply_background` can re-apply unchanged, so
+    the recorded background can be put back any time (JBS "clear the
+    background" parity). Backends without a restorable setting (feh-based
+    XFCE, unknown desktops) or a desktop with no background configured
+    return ``None``. Raises ``RuntimeError`` when ``gsettings`` is missing,
+    because callers decide whether that is worth recording.
+    """
+
+    resolved = detect_desktop() if desktop == "auto" else desktop.lower()
+    if resolved in {"cinnamon", "gnome"}:
+        schema = (
+            "org.cinnamon.desktop.background" if resolved == "cinnamon" else "org.gnome.desktop.background"
+        )
+        options = _get_gsettings(schema, "picture-options")
+        if options == "none":
+            color = _read_solid_color(schema)
+            if color is None:
+                return None
+            return {"desktop": resolved, "kind": "color", **color}
+        uri = _get_gsettings(schema, "picture-uri")
+        if not isinstance(uri, str) or not uri:
+            return None
+        snapshot: dict = {
+            "desktop": resolved,
+            "kind": "image",
+            "picture_uri": uri,
+            "picture_options": options if isinstance(options, str) and options else "spanned",
+        }
+        if resolved == "gnome":
+            dark = _get_gsettings(schema, "picture-uri-dark")
+            if isinstance(dark, str) and dark and dark != uri:
+                snapshot["picture_uri_dark"] = dark
+        return snapshot
+    if resolved == "mate":
+        schema = "org.mate.background"
+        filename = _get_gsettings(schema, "picture-filename")
+        if not isinstance(filename, str) or not filename:
+            return None
+        options = _get_gsettings(schema, "picture-options")
+        return {
+            "desktop": "mate",
+            "kind": "image",
+            "picture_filename": filename,
+            "picture_options": options if isinstance(options, str) and options else "spanned",
+        }
+    return None
+
+
+def background_snapshot_path(snapshot: dict) -> Path | None:
+    """The on-disk file an image snapshot points at (None if absent/invalid).
+
+    URI-based backends (Cinnamon/GNOME) store ``file://`` URIs; MATE stores
+    the raw filename. Non-image snapshots return ``None``.
+    """
+
+    if not isinstance(snapshot, dict) or snapshot.get("kind") != "image":
+        return None
+    desktop = str(snapshot.get("desktop") or "")
+    if desktop == "mate":
+        raw = str(snapshot.get("picture_filename") or "")
+        if not raw:
+            return None
+        return Path(raw).expanduser()
+    return _uri_to_path(str(snapshot.get("picture_uri") or ""))
+
+
 class DesktopSetter:
     def __init__(self, dry_run: bool = False):
         self.dry_run = dry_run
 
     def _resolve_desktop(self, desktop: str) -> str:
         return detect_desktop() if desktop == "auto" else desktop.lower()
+
+    def resolve_desktop(self, desktop: str = "auto") -> str:
+        """The concrete backend name ``desktop`` refers to on this session."""
+
+        return self._resolve_desktop(desktop)
 
     def supports_solid_black(self, desktop: str = "auto") -> bool:
         return self._resolve_desktop(desktop) in {"cinnamon", "gnome"}
@@ -255,6 +357,72 @@ class DesktopSetter:
             self._apply_mate_black(image)
             return ["mate-black"]
         return self.apply(image, resolved_desktop)
+
+    def apply_background(self, snapshot: dict) -> list[str]:
+        """Re-apply a background recorded with :func:`read_background`.
+
+        Image snapshots set the backend's picture keys to the recorded file
+        and options; color snapshots restore the recorded solid-color keys.
+        The desktop recorded in the snapshot is authoritative — a snapshot
+        from another desktop cannot be applied here.
+        """
+
+        if not isinstance(snapshot, dict):
+            raise ValueError("background snapshot must be a dict")
+        kind = snapshot.get("kind")
+        resolved = self._resolve_desktop(str(snapshot.get("desktop") or "auto"))
+        if resolved not in {"cinnamon", "gnome", "mate"}:
+            raise ValueError(f"backgrounds recorded for desktop {resolved!r} cannot be restored")
+        if self.dry_run:
+            return [f"dry-run-restore:{resolved}:{kind}"]
+        if kind == "image":
+            if resolved == "cinnamon":
+                path = _uri_to_path(str(snapshot.get("picture_uri") or ""))
+                if path is None or not path.is_file():
+                    raise FileNotFoundError(f"recorded background file is missing: {snapshot.get('picture_uri')}")
+                schema = "org.cinnamon.desktop.background"
+                _set_gsettings(schema, "picture-uri", file_uri(path), self.dry_run)
+                _set_gsettings(schema, "picture-options", str(snapshot.get("picture_options") or "spanned"), self.dry_run)
+                return ["cinnamon"]
+            if resolved == "gnome":
+                path = _uri_to_path(str(snapshot.get("picture_uri") or ""))
+                if path is None or not path.is_file():
+                    raise FileNotFoundError(f"recorded background file is missing: {snapshot.get('picture_uri')}")
+                schema = "org.gnome.desktop.background"
+                uri = file_uri(path)
+                _set_gsettings(schema, "picture-uri", uri, self.dry_run)
+                dark = _uri_to_path(str(snapshot.get("picture_uri_dark") or ""))
+                # A recorded dark picture that has since been deleted would
+                # leave dark mode pointing at a missing file; fall back to
+                # the (verified) primary picture instead.
+                if dark is None or not dark.is_file():
+                    _try_set_gsettings(schema, "picture-uri-dark", uri, self.dry_run)
+                else:
+                    _try_set_gsettings(schema, "picture-uri-dark", file_uri(dark), self.dry_run)
+                _set_gsettings(schema, "picture-options", str(snapshot.get("picture_options") or "spanned"), self.dry_run)
+                return ["gnome"]
+            # MATE stores the raw filename, not a URI.
+            filename = str(snapshot.get("picture_filename") or "")
+            if not filename or not Path(filename).expanduser().is_file():
+                raise FileNotFoundError(f"recorded background file is missing: {filename}")
+            _set_gsettings("org.mate.background", "background-fade", False, self.dry_run)
+            _set_gsettings("org.mate.background", "picture-options", str(snapshot.get("picture_options") or "spanned"), self.dry_run)
+            _set_gsettings("org.mate.background", "picture-filename", filename, self.dry_run)
+            return ["mate"]
+        if kind == "color":
+            if resolved not in {"cinnamon", "gnome"}:
+                raise ValueError(f"solid color backgrounds cannot be restored on desktop {resolved!r}")
+            schema = (
+                "org.cinnamon.desktop.background" if resolved == "cinnamon" else "org.gnome.desktop.background"
+            )
+            _set_gsettings(schema, "primary-color", str(snapshot.get("primary_color") or "#00000000"), self.dry_run)
+            _set_gsettings(
+                schema, "secondary-color", str(snapshot.get("secondary_color") or snapshot.get("primary_color") or "#00000000"), self.dry_run
+            )
+            _set_gsettings(schema, "color-shading-type", str(snapshot.get("color_shading_type") or "horizontal"), self.dry_run)
+            _set_gsettings(schema, "picture-options", "none", self.dry_run)
+            return [f"{resolved}-color"]
+        raise ValueError(f"unknown background snapshot kind: {kind!r}")
 
     def _apply_cinnamon(self, image_path: Path) -> None:
         schema = "org.cinnamon.desktop.background"

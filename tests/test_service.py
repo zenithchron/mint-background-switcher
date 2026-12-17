@@ -22,6 +22,9 @@ from mint_background_switcher.images import BRIGHTNESS_FACTOR, CONTRAST_FACTOR, 
 from mint_background_switcher.monitor import Monitor
 from mint_background_switcher.service import (
     MAX_EXCLUDED_IMAGES,
+    NoRestorableBackgroundError,
+    RestorableBackgroundMismatchError,
+    RestorableBackgroundMissingError,
     add_excluded_images,
     add_excluded_source_paths,
     black_screen,
@@ -3959,3 +3962,250 @@ def test_switch_with_fade_disabled_stays_plain(monkeypatch, tmp_path: Path):
     second = switch_once("P")
     assert calls["fade"] == []
     assert calls["plain"] == [str(first.wallpaper), str(second.wallpaper)]
+
+
+class _RestoreBackgroundSetter:
+    """Fake DesktopSetter covering the restore-background surface."""
+
+    def __init__(self, dry_run: bool = False, session_desktop: str = "cinnamon"):
+        self.dry_run = dry_run
+        self.session_desktop = session_desktop
+        self.snapshots: list[dict] = []
+
+    def resolve_desktop(self, desktop: str = "auto") -> str:
+        return self.session_desktop if desktop == "auto" else desktop.lower()
+
+    def apply_background(self, snapshot: dict) -> list[str]:
+        self.snapshots.append(snapshot)
+        if self.dry_run:
+            return [f"dry-run-restore:{snapshot.get('desktop')}:{snapshot.get('kind')}"]
+        return [f"fake-restore:{snapshot.get('kind')}"]
+
+
+def _record_pre_mbs_background(snapshot: dict) -> None:
+    state = load_state()
+    state.pre_mbs_background = snapshot
+    save_state(state)
+
+
+def test_restore_background_reapplies_recorded_image(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    image = tmp_path / "bg.jpg"
+    Image.new("RGB", (10, 10)).save(image)
+    snapshot = {
+        "desktop": "cinnamon",
+        "kind": "image",
+        "picture_uri": image.resolve().as_uri(),
+        "picture_options": "spanned",
+    }
+    state = load_state()
+    state.last_wallpaper = "/tmp/old-wall.png"
+    state.pre_mbs_background = snapshot
+    state.paused = True
+    state.black_screen = True
+    state.active_profile = "P"
+    save_state(state)
+    setter = _RestoreBackgroundSetter()
+    monkeypatch.setattr(service, "DesktopSetter", lambda **_kw: setter)
+
+    result = service.restore_background("P")
+
+    assert result.action == "restore-background"
+    assert result.wallpaper is None
+    assert result.applied is True
+    assert setter.snapshots == [snapshot]
+    assert f"image {image.resolve()}" in result.restore_note
+    assert "fake-restore:image" in result.restore_note
+    after = load_state()
+    assert after.last_wallpaper == "/tmp/old-wall.png"  # rotation state untouched
+    assert after.pre_mbs_background == snapshot  # record intact for repeated restores
+    assert after.paused is True  # pause flag untouched
+    assert after.black_screen is True  # black flag untouched
+    assert after.active_profile == "P"  # profile untouched
+
+
+def test_restore_background_reapplies_recorded_color(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    snapshot = {
+        "desktop": "cinnamon",
+        "kind": "color",
+        "primary_color": "#ff0000ff",
+        "secondary_color": "#00ff00ff",
+        "color_shading_type": "vertical",
+    }
+    _record_pre_mbs_background(snapshot)
+    setter = _RestoreBackgroundSetter()
+    monkeypatch.setattr(service, "DesktopSetter", lambda **_kw: setter)
+
+    result = service.restore_background("P")
+
+    assert result.action == "restore-background"
+    assert result.wallpaper is None
+    assert "solid color #ff0000ff" in result.restore_note
+    assert setter.snapshots == [snapshot]
+
+
+def test_restore_background_dry_run_reports_without_applying(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    snapshot = {"desktop": "cinnamon", "kind": "color", "primary_color": "#01020304"}
+    _record_pre_mbs_background(snapshot)
+    setter = _RestoreBackgroundSetter(dry_run=True)
+    monkeypatch.setattr(service, "DesktopSetter", lambda **_kw: setter)
+    state_file = tmp_path / "config" / "state.json"
+    before = state_file.read_bytes()
+
+    result = service.restore_background("P", dry_run=True)
+
+    assert result.applied is False
+    assert setter.snapshots == [snapshot]
+    assert "dry-run-restore:cinnamon:color" in result.restore_note
+    assert state_file.read_bytes() == before  # dry-run rewrites nothing
+
+
+def test_restore_background_without_record_reports_no_record(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    setter = _RestoreBackgroundSetter()
+    monkeypatch.setattr(service, "DesktopSetter", lambda **_kw: setter)
+
+    try:
+        service.restore_background("P")
+    except NoRestorableBackgroundError:
+        pass
+    else:
+        raise AssertionError("no recorded background must raise NoRestorableBackgroundError")
+    assert setter.snapshots == []
+
+
+def test_restore_background_from_other_desktop_reports_mismatch(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    snapshot = {"desktop": "mate", "kind": "image", "picture_filename": "/home/user/bg.jpg"}
+    _record_pre_mbs_background(snapshot)
+    setter = _RestoreBackgroundSetter(session_desktop="cinnamon")
+    monkeypatch.setattr(service, "DesktopSetter", lambda **_kw: setter)
+
+    try:
+        service.restore_background("P")
+    except RestorableBackgroundMismatchError:
+        pass
+    else:
+        raise AssertionError("desktop mismatch must raise RestorableBackgroundMismatchError")
+    assert setter.snapshots == []  # nothing was applied
+
+
+def test_restore_background_missing_file_reports_missing(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    snapshot = {
+        "desktop": "cinnamon",
+        "kind": "image",
+        "picture_uri": (tmp_path / "gone.jpg").resolve().as_uri(),
+    }
+    _record_pre_mbs_background(snapshot)
+    setter = _RestoreBackgroundSetter()
+    monkeypatch.setattr(service, "DesktopSetter", lambda **_kw: setter)
+
+    try:
+        service.restore_background("P")
+    except RestorableBackgroundMissingError:
+        pass
+    else:
+        raise AssertionError("missing recorded file must raise RestorableBackgroundMissingError")
+    assert setter.snapshots == []
+
+
+def test_first_switch_once_records_pre_mbs_background(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    snapshot = {
+        "desktop": "cinnamon",
+        "kind": "image",
+        "picture_uri": "file:///home/user/bg.jpg",
+        "picture_options": "spanned",
+    }
+    monkeypatch.setattr(service, "read_background", lambda **_kw: snapshot)
+
+    switch_once("P", dry_run=False, rng=random.Random(1))
+
+    assert load_state().pre_mbs_background == snapshot
+
+
+def test_second_switch_once_keeps_the_first_record(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    first = {"desktop": "cinnamon", "kind": "image", "picture_uri": "file:///home/user/first.jpg"}
+    second = {"desktop": "cinnamon", "kind": "image", "picture_uri": "file:///home/user/second.jpg"}
+    monkeypatch.setattr(service, "read_background", lambda **_kw: first)
+    switch_once("P", dry_run=False, rng=random.Random(1))
+    monkeypatch.setattr(service, "read_background", lambda **_kw: second)
+    switch_once("P", dry_run=False, rng=random.Random(2))
+
+    assert load_state().pre_mbs_background == first
+
+
+def test_switch_once_dry_run_does_not_record_pre_mbs_background(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    calls = []
+
+    def fake_read(**_kw):
+        calls.append(1)
+        return {"desktop": "cinnamon", "kind": "color", "primary_color": "#01020304"}
+
+    monkeypatch.setattr(service, "read_background", fake_read)
+
+    switch_once("P", dry_run=True, rng=random.Random(1))
+
+    assert load_state().pre_mbs_background is None
+    assert calls == []
+
+
+def test_first_black_screen_records_pre_mbs_background(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    snapshot = {"desktop": "cinnamon", "kind": "color", "primary_color": "#01020304"}
+    monkeypatch.setattr(service, "read_background", lambda **_kw: snapshot)
+
+    black_screen("P", dry_run=False)
+
+    assert load_state().pre_mbs_background == snapshot
+
+
+def test_black_screen_dry_run_does_not_record_pre_mbs_background(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    calls = []
+
+    def fake_read(**_kw):
+        calls.append(1)
+        return {"desktop": "cinnamon", "kind": "color", "primary_color": "#01020304"}
+
+    monkeypatch.setattr(service, "read_background", fake_read)
+
+    black_screen("P", dry_run=True)
+
+    assert load_state().pre_mbs_background is None
+    assert calls == []
+
+
+def test_background_not_recorded_when_mbs_already_applied(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    calls = []
+
+    def fake_read(**_kw):
+        calls.append(1)
+        return {"desktop": "cinnamon", "kind": "color", "primary_color": "#01020304"}
+
+    monkeypatch.setattr(service, "read_background", fake_read)
+
+    switch_once("P", dry_run=False, rng=random.Random(1))
+    assert len(calls) == 1
+    calls.clear()
+    switch_once("P", dry_run=False, rng=random.Random(2))
+
+    assert calls == []  # second switch never re-reads the desktop
+
+
+def test_first_apply_black_then_switch_keeps_the_black_record(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    first = {"desktop": "cinnamon", "kind": "color", "primary_color": "#aabbccdd"}
+    second = {"desktop": "cinnamon", "kind": "color", "primary_color": "#00000001"}
+    monkeypatch.setattr(service, "read_background", lambda **_kw: first)
+    black_screen("P", dry_run=False)
+    monkeypatch.setattr(service, "read_background", lambda **_kw: second)
+    switch_once("P", dry_run=False, rng=random.Random(1))
+
+    assert load_state().pre_mbs_background == first

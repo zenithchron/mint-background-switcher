@@ -278,10 +278,19 @@ Updates & About page (shared by every profile):
   mint-background-switcher diagnostics [--json] [--output FILE].
 - Show Help...: open this help, starting on the topic that matches
   the page you are viewing.
+- Restore background: before MBS applied its first wallpaper it
+  recorded the desktop background this machine had set (image or solid
+  color, on Cinnamon, GNOME, and MATE). The Restore... button in the
+  bottom toolbar puts it back after a confirmation; it only changes the
+  desktop, rotation keeps working, and it reports a one-line error when
+  nothing is recorded, the recorded file is gone, or the recorded
+  desktop differs. Terminal: mint-background-switcher
+ restore-background [--dry-run] [--profile NAME].
 
-The installed version is shown at the bottom of every Settings window
-and on this page. Updates are published as GitHub releases of
-mint-background-switcher; the app never downloads from anywhere else.
+The installed version is shown in the profile bar at the top of every
+Settings window and on this page. Updates are published as GitHub
+releases of mint-background-switcher; the app never downloads from
+anywhere else.
 """,
     ),
     HelpTopic(
