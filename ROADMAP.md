@@ -34,7 +34,7 @@ UI work must preserve all profile/config fields, callbacks, update safety, sourc
 ### 2. Reliability before feature breadth
 
 1. Skip and transactionally discard corrupt or unreadable images in every rendering mode rather than aborting a rotation.
-2. Make safe-start fail when `xrandr` or monitor discovery fails instead of reporting false readiness.
+2. Make safe-start fail when `xrandr` or monitor discovery fails instead of reporting false readiness. Shipped in `0.2.57`: the safe-start readiness check uses strict monitor detection — a missing or failing `xrandr`, or a report with zero connected monitors, keeps startup not-ready with the concrete reason logged, while dry runs, the CLI, diagnostics, and the Settings window keep the headless virtual-panel fallback.
 3. Add real Linux Mint acceptance coverage for monitor hotplug, fractional scaling, Cinnamon application, tray behavior, privacy transitions, suspend/resume, and long-running schedules.
 
 ### 3. Online-source foundation

@@ -23,7 +23,7 @@ def _ready_environment(monkeypatch, tmp_path: Path) -> None:
         "_run_quick_command",
         lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout="'spanned'\n", stderr=""),
     )
-    monkeypatch.setattr(startup, "detect_monitors", lambda: [Monitor("DP-1", 3840, 2160, 0, 0)])
+    monkeypatch.setattr(startup, "detect_monitors_strict", lambda: ([Monitor("DP-1", 3840, 2160, 0, 0)], None))
 
 
 def test_safe_start_check_only_writes_ready_and_does_not_start_loop(monkeypatch, tmp_path: Path):
@@ -160,6 +160,82 @@ def test_safe_start_failed_readiness_exits_without_loop(monkeypatch, tmp_path: P
     assert rc == 1
     assert loop_calls == []
     assert locked_read_json(startup_guard_file())["phase"] == "failed"
+
+
+def test_startup_ready_rejects_unavailable_monitor_detection(monkeypatch, tmp_path: Path):
+    _ready_environment(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        startup, "detect_monitors_strict", lambda: ([], "xrandr is not available: [Errno 2] No such file or directory: 'xrandr'")
+    )
+
+    ok, reason = startup.startup_ready()
+
+    assert ok is False
+    assert "monitor detection unavailable" in reason
+    assert "xrandr is not available" in reason
+
+
+def test_startup_ready_rejects_failed_xrandr(monkeypatch, tmp_path: Path):
+    _ready_environment(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        startup, "detect_monitors_strict", lambda: ([], "xrandr failed with exit code 1: Cannot find any X server")
+    )
+
+    ok, reason = startup.startup_ready()
+
+    assert ok is False
+    assert "monitor detection unavailable" in reason
+    assert "xrandr failed with exit code 1" in reason
+
+
+def test_startup_ready_rejects_report_without_connected_monitors(monkeypatch, tmp_path: Path):
+    _ready_environment(monkeypatch, tmp_path)
+    monkeypatch.setattr(startup, "detect_monitors_strict", lambda: ([], "xrandr reported no connected monitors"))
+
+    ok, reason = startup.startup_ready()
+
+    assert ok is False
+    assert "no connected monitors" in reason
+
+
+def test_safe_start_check_only_fails_when_monitor_detection_unavailable(monkeypatch, tmp_path: Path):
+    """Regression: a broken xrandr must not report ready via the virtual monitor fallback."""
+    _ready_environment(monkeypatch, tmp_path)
+    monkeypatch.setattr(startup, "detect_monitors_strict", lambda: ([], "xrandr is not available"))
+    loop_calls = []
+
+    rc = startup.safe_start(
+        check_only=True,
+        delay_seconds=0,
+        readiness_timeout_seconds=0,
+        sleep=lambda _seconds: None,
+        loop=lambda *args, **kwargs: loop_calls.append((args, kwargs)),
+    )
+
+    guard = locked_read_json(startup_guard_file())
+    assert rc == 1
+    assert guard["phase"] == "failed"
+    assert "monitor detection unavailable" in guard["detail"]
+    assert loop_calls == []
+    assert "ready: 1 monitor(s)" not in startup_log_file().read_text(encoding="utf-8")
+
+
+def test_startup_ready_drives_real_strict_detection_with_broken_xrandr(monkeypatch, tmp_path: Path):
+    """Seam test: the real strict detection (subprocess patched) flows through startup_ready."""
+    _ready_environment(monkeypatch, tmp_path)
+    from mint_background_switcher import monitor
+
+    def raise_missing(*args, **kwargs):
+        raise FileNotFoundError("xrandr")
+
+    monkeypatch.setattr(startup, "detect_monitors_strict", monitor.detect_monitors_strict)
+    monkeypatch.setattr(monitor.subprocess, "run", raise_missing)
+
+    ok, reason = startup.startup_ready()
+
+    assert ok is False
+    assert "monitor detection unavailable" in reason
+    assert "xrandr is not available" in reason
 
 
 def test_safe_start_refuses_when_a_tray_is_already_running(monkeypatch, tmp_path):

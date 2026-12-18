@@ -4,6 +4,13 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.57] - 2026-12-18
+
+### Changed
+
+- **Safe login startup no longer reports a false ready state when monitor detection fails** (roadmap section 2, "make safe-start fail when xrandr or monitor discovery fails"). Previously, when `xrandr` was missing, exited non-zero, or reported no connected monitors, the readiness guard silently fell back to a virtual 1920×1080 panel and started the rotation loop anyway — risking a wrong-sized wallpaper on a desktop that was still settling. The safe-start readiness check now uses strict monitor detection that returns the concrete failure reason (`xrandr is not available`, `xrandr failed with exit code N`, or `xrandr reported no connected monitors`), and startup stays not-ready until detection succeeds or the readiness timeout expires — the same failure behavior the guard already had for Cinnamon/gsettings problems: the failure is recorded in the startup log with the concrete reason, safe-start exits without touching the wallpaper, and the next boot retries (autostart is only disabled when a previous startup crashed before completing readiness, the pre-existing crash-protection behavior). Headless use is unchanged: dry runs, the CLI, diagnostics, and the Settings window keep the virtual-panel fallback. This is intentionally a background-only reliability fix: the safe-start guard is an autostart mechanism with no user-facing UI, and its progress — including the new failure reasons — remains visible in the startup log and the diagnostics report.
+- Bumped the package version to `0.2.57`.
+
 ## [0.2.56] - 2026-12-17
 
 ### Added

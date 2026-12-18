@@ -305,17 +305,42 @@ def parse_test_monitors(spec: str) -> list[Monitor]:
     return sorted(_scale_monitor_positions(monitors), key=lambda m: (m.x, m.y, m.name))
 
 
-def detect_monitors() -> list[Monitor]:
+def detect_monitors_strict() -> tuple[list[Monitor], str | None]:
+    """Detect the connected monitors without the headless fallback.
+
+    Returns ``(monitors, None)`` when detection succeeds. Returns
+    ``([], reason)`` when ``xrandr`` is unavailable, exits non-zero, or reports
+    no connected monitors — the cases where :func:`detect_monitors` would
+    silently fall back to the virtual 1920x1080 panel. Callers that must not
+    mistake that fallback for a real desktop (the safe-start readiness guard)
+    use this function.
+    """
     test_spec = os.environ.get("MBS_TEST_MONITORS")
     if test_spec:
-        return parse_test_monitors(test_spec)
+        return parse_test_monitors(test_spec), None
     try:
         proc = subprocess.run(["xrandr", "--query"], check=True, capture_output=True, text=True)
-        monitors = parse_xrandr(proc.stdout)
-        if monitors:
-            return monitors
-    except (OSError, subprocess.CalledProcessError):
-        pass
+    except subprocess.CalledProcessError as exc:
+        detail = " ".join((exc.stderr or exc.stdout or "").split())
+        return [], f"xrandr failed with exit code {exc.returncode}: {detail or 'no output'}"
+    except OSError as exc:
+        return [], f"xrandr is not available: {exc}"
+    monitors = parse_xrandr(proc.stdout)
+    if monitors:
+        return monitors, None
+    return [], "xrandr reported no connected monitors"
+
+
+def detect_monitors() -> list[Monitor]:
+    """Detect the connected monitors, falling back to a virtual panel when none.
+
+    The 1920x1080 fallback keeps headless use (tests, dry runs, CLI, Settings)
+    working. Readiness checks that must fail instead of assuming a virtual
+    panel should call :func:`detect_monitors_strict`.
+    """
+    monitors, _reason = detect_monitors_strict()
+    if monitors:
+        return monitors
     return [Monitor("Virtual-0", 1920, 1080, 0, 0, primary=True)]
 
 

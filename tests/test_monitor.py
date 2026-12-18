@@ -1,11 +1,117 @@
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from mint_background_switcher import monitor
 from mint_background_switcher.monitor import (
     Monitor,
+    detect_monitors,
+    detect_monitors_strict,
     normalized_position,
     parse_test_monitors,
     parse_xrandr,
     topology_fingerprint,
     virtual_canvas,
 )
+
+XRANDR_OK_OUTPUT = """
+Screen 0: minimum 320 x 200, current 2560 x 1440, maximum 16384 x 16384
+DP-1 connected primary 2560x1440+0+0 (normal left inverted right x axis y axis)
+   2560x1440     60.00*+
+"""
+
+
+def _run_ok(output: str = ""):
+    return lambda *args, **kwargs: SimpleNamespace(stdout=output, stderr="")
+
+
+def test_detect_monitors_strict_returns_monitors_on_success(monkeypatch):
+    monkeypatch.delenv("MBS_TEST_MONITORS", raising=False)
+    monkeypatch.setattr(monitor.subprocess, "run", _run_ok(XRANDR_OK_OUTPUT))
+
+    monitors, reason = detect_monitors_strict()
+
+    assert reason is None
+    assert [(m.name, m.width, m.height) for m in monitors] == [("DP-1", 2560, 1440)]
+
+
+def test_detect_monitors_strict_reports_missing_xrandr(monkeypatch):
+    monkeypatch.delenv("MBS_TEST_MONITORS", raising=False)
+
+    def raise_missing(*args, **kwargs):
+        raise FileNotFoundError("xrandr")
+
+    monkeypatch.setattr(monitor.subprocess, "run", raise_missing)
+
+    monitors, reason = detect_monitors_strict()
+
+    assert monitors == []
+    assert reason is not None
+    assert "xrandr is not available" in reason
+
+
+def test_detect_monitors_strict_reports_failed_xrandr(monkeypatch):
+    monkeypatch.delenv("MBS_TEST_MONITORS", raising=False)
+
+    def raise_failed(*args, **kwargs):
+        raise subprocess.CalledProcessError(1, ["xrandr", "--query"], stderr="Cannot find any X server\n")
+
+    monkeypatch.setattr(monitor.subprocess, "run", raise_failed)
+
+    monitors, reason = detect_monitors_strict()
+
+    assert monitors == []
+    assert reason is not None
+    assert "xrandr failed with exit code 1" in reason
+    assert "Cannot find any X server" in reason
+
+
+def test_detect_monitors_strict_reports_no_connected_monitors(monkeypatch):
+    monkeypatch.delenv("MBS_TEST_MONITORS", raising=False)
+    monkeypatch.setattr(
+        monitor.subprocess,
+        "run",
+        _run_ok(
+            "Screen 0: minimum 320 x 200, current 0 x 0, maximum 16384 x 16384\n"
+            "HDMI-1 disconnected (normal left inverted right x axis y axis)\n"
+        ),
+    )
+
+    monitors, reason = detect_monitors_strict()
+
+    assert monitors == []
+    assert reason == "xrandr reported no connected monitors"
+
+
+def test_detect_monitors_strict_uses_test_monitors_env(monkeypatch):
+    monkeypatch.setenv("MBS_TEST_MONITORS", "A:100x80+0+0")
+
+    monitors, reason = detect_monitors_strict()
+
+    assert reason is None
+    assert [(m.name, m.width, m.height) for m in monitors] == [("A", 100, 80)]
+
+
+def test_detect_monitors_still_falls_back_to_virtual_panel(monkeypatch):
+    """Headless use (dry runs, CLI, Settings) keeps the virtual-panel fallback."""
+    monkeypatch.delenv("MBS_TEST_MONITORS", raising=False)
+
+    def raise_missing(*args, **kwargs):
+        raise FileNotFoundError("xrandr")
+
+    monkeypatch.setattr(monitor.subprocess, "run", raise_missing)
+
+    assert [(m.name, m.width, m.height) for m in detect_monitors()] == [("Virtual-0", 1920, 1080)]
+
+
+def test_invalid_test_monitors_spec_still_raises_in_both_functions(monkeypatch):
+    monkeypatch.setenv("MBS_TEST_MONITORS", "garbage")
+
+    with pytest.raises(ValueError):
+        detect_monitors_strict()
+    with pytest.raises(ValueError):
+        detect_monitors()
 
 
 def test_parse_xrandr_three_monitors():

@@ -62,6 +62,10 @@ The Settings redesign is being delivered in independently verified increments. S
 
 ## Change log
 
+### 0.2.57 - 2026-12-18
+
+**Safe-start no longer reports a false ready state when monitor detection fails** (roadmap section 2, "make safe-start fail when xrandr or monitor discovery fails"): the login safe-start readiness check used to fall back to a virtual 1920×1080 panel when `xrandr` was missing, failed, or reported no connected monitors — and then start the rotation loop anyway. Now those failures keep startup not-ready with the concrete reason recorded in the startup log (visible in the diagnostics report), until detection succeeds or the readiness timeout expires; the next boot retries, and autostart is only disabled when a previous startup crashed before completing readiness, as before. Dry runs, the CLI, diagnostics, and the Settings window keep the virtual-panel fallback, so headless use is unchanged. Background-only reliability fix — the safe-start guard is an autostart mechanism with no Settings UI. Package version bumped to `0.2.57`.
+
 ### 0.2.56 - 2026-12-17
 
 **Source availability reporting** (roadmap section 4, "handling temporary unavailability"): a source folder that is missing or unreadable when a switch happens (a pulled drive, an unmounted share) is now reported in one line instead of failing silently. The switch keeps running on the remaining sources — or applies the existing safe black fallback when none remain — and the note names every down source. It appears in the **Save & Apply Now** success dialog (and the safe-black-fallback dialog) in **Settings**, the `mint-background-switcher next` output (`sources=…` line), and the background loop log (scheduled tick and night-schedule resume). `mint-background-switcher source list` now includes an `available` flag per source, and the diagnostics report lists per profile the enabled local sources that are missing or unreadable right now. Disabled sources are intentionally offline and never reported, and the probe never raises, so a report can never break a switch. **Settings → Updates & About → Show Help… → Sources** explains where to see each source's state. Package version bumped to `0.2.56`.
@@ -808,9 +812,9 @@ Black-screen mode uses Cinnamon/GNOME solid-black color mode before doing monito
 
 ## Safe login startup and recovery
 
-`autostart --enable` writes a guarded `safe-start` desktop entry. Safe-start waits before doing readiness checks, confirms Cinnamon/gsettings/monitor detection are sane, writes progress to `~/.cache/mint-background-switcher/startup.log`, and marks startup state in `~/.config/mint-background-switcher/startup-guard.json`.
+`autostart --enable` writes a guarded `safe-start` desktop entry. Safe-start waits before doing readiness checks, confirms Cinnamon/gsettings/monitor detection are sane, writes progress to `~/.cache/mint-background-switcher/startup.log`, and marks startup state in `~/.config/mint-background-switcher/startup-guard.json`. If `xrandr` is unavailable, exits non-zero, or reports no connected monitors, safe-start stays not-ready (with the reason in the startup log) instead of rotating on a virtual monitor.
 
-If a previous startup never reached the ready phase, the next safe-start disables autostart and exits instead of trying again at boot.
+If a previous startup crashed before completing the readiness checks, the next safe-start disables autostart and exits instead of trying again at boot. A clean readiness failure (for example, a missing or failing `xrandr`) is recorded in the startup log and retried at the next boot instead.
 
 If Cinnamon ever comes up without panel/menu, switch to a TTY with `Ctrl+Alt+F3`, log in, go to the repository checkout, and run:
 

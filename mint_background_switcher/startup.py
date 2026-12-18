@@ -21,7 +21,7 @@ from typing import Callable
 from .autostart import disable_autostart
 from .config import load_config
 from .desktop import detect_desktop
-from .monitor import detect_monitors
+from .monitor import detect_monitors_strict
 from .paths import startup_guard_file, startup_log_file, xdg_cache_dir, xdg_config_dir
 from .processes import find_background_pids
 from .service import run_loop
@@ -184,9 +184,15 @@ def startup_ready() -> tuple[bool, str]:
         return False, f"gsettings is not ready: {err or result.returncode}"
 
     try:
-        monitors = detect_monitors()
+        monitors, reason = detect_monitors_strict()
     except Exception as exc:
         return False, f"monitor detection failed: {exc}"
+    if reason is not None:
+        # A missing or failing xrandr (or a report with no connected
+        # monitors) must not be answered with the virtual 1920x1080 fallback:
+        # starting the loop would rotate a wrong-sized wallpaper onto a
+        # desktop that is still settling.
+        return False, f"monitor detection unavailable: {reason}"
     if not monitors:
         return False, "no monitors detected"
     if any(m.width <= 0 or m.height <= 0 for m in monitors):

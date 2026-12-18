@@ -341,8 +341,12 @@ Common situations and their fixes:
   Background Switcher entry in the application menu. It stops any
   running (even hung) background process and starts a fresh one.
 - MBS stopped starting at login after a failed startup: safe-start
-  disables itself after a failed boot. Re-enable it from Settings
-  (Updates & About: Start at login) or the tray menu.
+  disables itself after a boot where it crashed before finishing the
+  readiness checks; a clean readiness failure (a missing or failing
+  xrandr, a display with no connected monitors) is logged and retried
+  at the next boot. The reason is in the startup log (also in the
+  diagnostics report). Re-enable it from Settings (Updates & About:
+  Start at login) or the tray menu.
 - Hotkeys do nothing: open Rotation & Shortcuts and press Register
   hotkeys; Cinnamon must be running for hotkeys to register.
 - Web sources or Public Collections cannot download behind a proxy:
