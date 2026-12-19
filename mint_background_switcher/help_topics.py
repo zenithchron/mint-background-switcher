@@ -130,8 +130,9 @@ layouts never draw overlays):
 - Show title: the picture's EXIF title, falling back to the file name.
 - Show photographer: the EXIF photographer name.
 - Show date: the EXIF date, falling back to the file date.
-- Calendar: a small one-month calendar card in a corner (current month,
-  today highlighted).
+- Calendar: a small calendar card in a corner (today highlighted). The
+  view choice draws either one month (current, the default) or three months
+  (previous, current, and next).
 - No-draw zones: up to 8 rectangles (whole desktop or per monitor)
   where nothing is drawn, so overlays avoid your panel or widgets.
 

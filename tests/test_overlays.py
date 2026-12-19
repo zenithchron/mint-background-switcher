@@ -70,8 +70,8 @@ def _dark_bbox(path: Path):
     return image.point(lambda v: 255 if v < 100 else 0).getbbox()
 
 
-def _calendar_highlight_bbox(image: Image.Image):
-    """Bounding box of the blue today-highlight pixels (exact color match)."""
+def _calendar_highlight_mask(image: Image.Image) -> Image.Image:
+    """Mask of the blue today-highlight pixels (exact color match)."""
     from PIL import ImageChops
 
     rgba = image.convert("RGBA")
@@ -82,7 +82,12 @@ def _calendar_highlight_bbox(image: Image.Image):
         mask = ImageChops.multiply(
             mask, band.point(lambda v, val=value: 255 if v == val else 0)
         )
-    return mask.getbbox()
+    return mask
+
+
+def _calendar_highlight_bbox(image: Image.Image):
+    """Bounding box of the blue today-highlight pixels (exact color match)."""
+    return _calendar_highlight_mask(image).getbbox()
 
 
 # ---------------------------------------------------------------------------
@@ -208,6 +213,26 @@ def test_profile_overlay_calendar_position_invalid_falls_back():
     assert restored.overlay_calendar is True
     assert restored.overlay_calendar_position == "bottom-right"
     assert Profile.from_dict("P", {"overlay_calendar_position": 7}).overlay_calendar_position == "bottom-right"
+
+
+def test_profile_overlay_calendar_view_defaults_one_month():
+    profile = Profile(name="P", overlay_calendar=True)
+    assert profile.overlay_calendar_view == "one-month"
+    assert profile.to_dict()["overlay_calendar_view"] == "one-month"
+
+
+def test_profile_overlay_calendar_view_round_trip():
+    profile = Profile(name="P", overlay_calendar=True, overlay_calendar_view="three-month")
+    data = profile.to_dict()
+    assert data["overlay_calendar_view"] == "three-month"
+    restored = Profile.from_dict("P", data)
+    assert restored.overlay_calendar_view == "three-month"
+
+
+def test_profile_overlay_calendar_view_invalid_falls_back():
+    restored = Profile.from_dict("P", {"overlay_calendar_view": "six-months"})
+    assert restored.overlay_calendar_view == "one-month"
+    assert Profile.from_dict("P", {"overlay_calendar_view": 3}).overlay_calendar_view == "one-month"
 
 
 # ---------------------------------------------------------------------------
@@ -490,6 +515,124 @@ def test_draw_calendar_panel_highlights_the_right_day():
     assert len(centers_x) <= 2
 
 
+def _draw_three_months(image: Image.Image, *, now, position="bottom-right", zones=()):
+    return overlays.draw_calendar_panel(
+        image, (0, 0, 1000, 600), now=now, position=position, zone_rects=list(zones), months=3
+    )
+
+
+def _one_month_card_width(image: Image.Image, now) -> int:
+    single = Image.new("RGBA", (1000, 600), (200, 200, 200, 255))
+    rect = _draw_calendar(single, now=now)
+    assert rect is not None
+    return rect[2] - rect[0]
+
+
+def test_calendar_view_months_helper():
+    assert overlays.calendar_view_months("one-month") == 1
+    assert overlays.calendar_view_months("three-month") == 3
+    # Unrecognized or missing values fall back to the one-month default.
+    assert overlays.calendar_view_months("six-months") == 1
+    assert overlays.calendar_view_months(None) == 1
+
+
+def test_draw_calendar_three_months_row_of_three_cards():
+    image = Image.new("RGBA", (1000, 600), (200, 200, 200, 255))
+    rect = _draw_three_months(image, now=datetime(2026, 12, 15))
+    assert rect is not None
+    x, y, right, bottom = rect
+    assert right <= 1000 and bottom <= 600
+    assert 1000 - right <= 40 and 600 - bottom <= 40, "default corner is bottom-right"
+    card_w = _one_month_card_width(image, datetime(2026, 12, 15))
+    block_w = right - x
+    # A row of three cards: roughly three cards wide. (Height is not pinned
+    # to the one-month card: block cards share a probe title height.)
+    assert 2.9 * card_w < block_w < 3.3 * card_w
+    # The month cards differ (October vs December 2026 grids and titles).
+    first = image.crop((x, y, x + card_w, bottom)).tobytes()
+    last = image.crop((right - card_w, y, right, bottom)).tobytes()
+    assert first != last
+
+
+def test_draw_calendar_three_months_highlights_only_current_month():
+    image = Image.new("RGBA", (1000, 600), (200, 200, 200, 255))
+    rect = _draw_three_months(image, now=datetime(2026, 12, 15))
+    assert rect is not None
+    x, y, right, bottom = rect
+    card_w = _one_month_card_width(image, datetime(2026, 12, 15))
+    # Exactly one highlight cell exists, inside the middle (current) card:
+    # the middle card spans from the gap after card 1 to the gap before
+    # card 3, which is card_w + (block_w - 3 * card_w) wide.
+    mid_left = x + card_w
+    mid_right = x + card_w + (right - x - 3 * card_w) + card_w
+    assert mid_left < mid_right
+    highlight = _calendar_highlight_bbox(image)
+    assert highlight is not None
+    assert mid_left < highlight[0] and highlight[2] < mid_right
+    # The mask holds highlight pixels (and only the middle card's cell).
+    histogram = _calendar_highlight_mask(image).histogram()
+    assert histogram[255] > 0
+
+
+def test_draw_calendar_three_months_column_when_narrow():
+    image = Image.new("RGBA", (340, 900), (200, 200, 200, 255))
+    rect = overlays.draw_calendar_panel(
+        image, (0, 0, 340, 900), now=datetime(2026, 12, 15), months=3
+    )
+    assert rect is not None
+    x, y, right, bottom = rect
+    single = Image.new("RGBA", (340, 900), (200, 200, 200, 255))
+    one_rect = overlays.draw_calendar_panel(single, (0, 0, 340, 900), now=datetime(2026, 12, 15))
+    assert one_rect is not None
+    card_w, card_h = one_rect[2] - one_rect[0], one_rect[3] - one_rect[1]
+    # Narrow panel: a column of three cards, not a row.
+    assert right - x == card_w
+    assert 2.9 * card_h < bottom - y < 3.3 * card_h
+    highlight = _calendar_highlight_bbox(image)
+    assert highlight is not None
+    mid_top = y + card_h
+    mid_bottom = y + card_h + (bottom - y - 3 * card_h) + card_h
+    assert mid_top < highlight[1] and highlight[3] < mid_bottom
+
+
+def test_draw_calendar_three_months_too_small_returns_none():
+    image = Image.new("RGBA", (1000, 600), (200, 200, 200, 255))
+    assert overlays.draw_calendar_panel(image, (0, 0, 300, 300), now=datetime(2026, 12, 15), months=3) is None
+    assert _calendar_highlight_bbox(image) is None
+
+
+def test_draw_calendar_three_months_zone_blocks_requested_corner_relocates():
+    image = Image.new("RGBA", (1000, 600), (200, 200, 200, 255))
+    rect = overlays.draw_calendar_panel(
+        image, (0, 0, 1000, 600), now=datetime(2026, 12, 15),
+        zone_rects=[(600, 450, 1000, 600)], months=3,
+    )
+    assert rect is not None
+    x, y, right, bottom = rect
+    assert not (x < 1000 and 600 < right and y < 600 and 450 < bottom), "must not overlap the zone"
+    assert _calendar_highlight_bbox(image) is not None
+
+
+def test_draw_calendar_three_months_previous_month_repeats():
+    # A card for January 2027 (no highlight, never the current month) must be
+    # drawn byte-identically whether it is the NEXT card of December 2026 or
+    # the PREVIOUS card of February 2027. This pins the month-offset math
+    # across a year boundary in both directions.
+    img_a = Image.new("RGBA", (1000, 600), (200, 200, 200, 255))
+    rect_a = _draw_three_months(img_a, now=datetime(2026, 12, 15))  # Nov, Dec, Jan 2027
+    img_b = Image.new("RGBA", (1000, 600), (200, 200, 200, 255))
+    rect_b = _draw_three_months(img_b, now=datetime(2027, 2, 15))  # Jan, Feb, Mar 2027
+    assert rect_a is not None and rect_b is not None
+    card_w = _one_month_card_width(img_a, datetime(2026, 12, 15))
+    xa, ya, ra, ba = rect_a
+    xb, yb, rb, bb = rect_b
+    gap = (ra - xa - 3 * card_w) // 2
+    # Last card of A (Jan 2027) vs first card of B (Jan 2027).
+    card_a = img_a.crop((xa + 2 * card_w + 2 * gap, ya, xa + 3 * card_w + 2 * gap, ba)).tobytes()
+    card_b = img_b.crop((xb, yb, xb + card_w, bb)).tobytes()
+    assert card_a == card_b
+
+
 def test_apply_overlays_calendar_only_draws_without_metadata(tmp_path: Path):
     wall = _make_png(tmp_path / "wall.png", (1000, 600))
     photo = _make_jpeg(tmp_path / "photo.jpg")  # no EXIF at all
@@ -618,6 +761,61 @@ def test_render_overlay_preview_calendar_blocked_by_zones(tmp_path: Path):
     )
     image = Image.open(out)
     assert _calendar_highlight_bbox(image) is None
+
+
+def test_render_overlay_preview_calendar_view_three_months(tmp_path: Path):
+    photo = _make_jpeg(tmp_path / "photo.jpg", size=(1280, 720), color=BACKGROUND)
+    out = render_overlay_preview(
+        photo,
+        tmp_path / "preview.png",
+        width=640,
+        height=360,
+        fit_mode="fit_bars",
+        show_title=False,
+        show_artist=False,
+        show_date=False,
+        show_calendar=True,
+        calendar_position="top-left",
+        calendar_view="three-month",
+        now=datetime(2026, 12, 15),
+    )
+    image = Image.open(out)
+    assert image.size == (640, 360)
+    assert _calendar_highlight_bbox(image) is not None
+    card = _dark_bbox(out)
+    assert card is not None
+    assert card[0] <= 40 and card[1] <= 40, "requested top-left corner wins"
+    # The three-month block is far wider than the one-month card.
+    out_one = render_overlay_preview(
+        photo,
+        tmp_path / "preview-one.png",
+        width=640,
+        height=360,
+        fit_mode="fit_bars",
+        show_title=False,
+        show_artist=False,
+        show_date=False,
+        show_calendar=True,
+        calendar_position="top-left",
+        calendar_view="one-month",
+        now=datetime(2026, 12, 15),
+    )
+    card_one = _dark_bbox(out_one)
+    assert card is not None and card_one is not None
+    assert card[2] - card[0] > 2 * (card_one[2] - card_one[0])
+
+
+def test_apply_overlays_three_month_calendar_view(tmp_path: Path):
+    wall = _make_png(tmp_path / "wall.png", (1000, 600))
+    photo = _make_jpeg(tmp_path / "photo.jpg")  # no EXIF at all
+    panel = OverlayPanel("A", (0, 0, 1000, 600), str(photo))
+    profile = Profile(name="p", overlay_calendar=True, overlay_calendar_view="three-month")
+    result = apply_overlays(wall, [panel], profile, [])
+    assert result.drawn == 1 and result.skipped == 0
+    image = Image.open(wall)
+    assert _calendar_highlight_bbox(image) is not None
+    # The three-month block is wide: dark pixels reach far from the corner.
+    assert image.getpixel((970, 570))[:3] != (200, 200, 200)
 
 
 # ---------------------------------------------------------------------------

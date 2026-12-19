@@ -2,8 +2,8 @@
 
 Inspired by John's Background Switcher (OVR-01..OVR-06): the picture
 title, photographer, and date are rendered as a small text panel and an
-optional monthly calendar card (today highlighted) on top of the
-*composed* wallpaper, so overlays compose with every fit mode and stay
+optional calendar card (one or three months, today highlighted) on top of
+the *composed* wallpaper, so overlays compose with every fit mode and stay
 sharp on fractionally-scaled displays (all geometry is physical panel
 pixels).  User-defined no-draw zones (pixels, per-monitor or for the
 whole desktop) are never drawn into.
@@ -35,12 +35,15 @@ __all__ = [
     "MAX_ZONE_COORD",
     "CALENDAR_TODAY_FILL",
     "DEFAULT_OVERLAY_CALENDAR_POSITION",
+    "DEFAULT_OVERLAY_CALENDAR_VIEW",
     "OVERLAY_CALENDAR_POSITIONS",
+    "OVERLAY_CALENDAR_VIEWS",
     "NoDrawZone",
     "OverlayPanel",
     "OverlayResult",
     "PictureInfo",
     "apply_overlays",
+    "calendar_view_months",
     "canvas_offset",
     "coerce_no_draw_zones",
     "draw_calendar_panel",
@@ -57,12 +60,21 @@ MAX_NO_DRAW_ZONES = 8
 MAX_ZONE_COORD = 100_000
 MAX_LINE_CHARS = 60
 
-# Calendar overlay (JBS OVR-06): the corner the monthly calendar card is
+# Calendar overlay (JBS OVR-06): the corner the calendar card is
 # preferred in, plus the allowed corner choices.
 OVERLAY_CALENDAR_POSITIONS = ("bottom-right", "bottom-left", "top-right", "top-left")
 DEFAULT_OVERLAY_CALENDAR_POSITION = "bottom-right"
+# Calendar view choices: one month (current, the default) or three months
+# (previous, current, and next, like the three-month calendar effect in
+# images.py).
+OVERLAY_CALENDAR_VIEWS = ("one-month", "three-month")
+DEFAULT_OVERLAY_CALENDAR_VIEW = "one-month"
 # Same blue as the three-month calendar effect (images.py).
 CALENDAR_TODAY_FILL = (64, 120, 216, 255)
+# Probe for the calendar title height: every month name plus a year. All
+# cards share this one height so cards in a three-month block stay the same
+# size (glyph extents differ: "January 2027" vs "December 2026").
+CALENDAR_TITLE_HEIGHT_PROBE = " ".join(calendar.month_name[1:]) + " 2027"
 
 # Sentinel monitor name: the zone applies to the whole virtual desktop
 # (canvas coordinates), not to one physical monitor.
@@ -447,6 +459,43 @@ def _centered_text(
     )
 
 
+def _text_height(
+    draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont | ImageFont.ImageFont
+) -> int:
+    _, top, _, bottom = draw.textbbox((0, 0), text, font=font)
+    return int(bottom - top)
+
+
+def calendar_view_months(view: object) -> int:
+    """The number of months a stored calendar view choice draws.
+
+    ``"one-month"`` (and any unrecognized value) draws the current month
+    only; ``"three-month"`` draws previous, current, and next.
+    """
+    return 3 if view == "three-month" else 1
+
+
+def _month_start(day: date, offset: int) -> date:
+    """The first day of the month ``offset`` months away from ``day``'s month.
+
+    Mirrors the same helper in ``images.py`` (the three-month calendar
+    effect); kept local because the two modules must not import each other
+    through ``config``.
+    """
+    month_index = day.year * 12 + day.month - 1 + offset
+    year, zero_based_month = divmod(month_index, 12)
+    return date(year, zero_based_month + 1, 1)
+
+
+def _corner_order(position: str) -> list[str]:
+    """Corner try order: the requested corner first, then the rest."""
+    order = list(OVERLAY_CALENDAR_POSITIONS)
+    if position in order:
+        order.remove(position)
+        order.insert(0, position)
+    return order
+
+
 def draw_calendar_panel(
     image: Image.Image,
     panel_rect: tuple[int, int, int, int],
@@ -454,17 +503,23 @@ def draw_calendar_panel(
     now: datetime | None = None,
     position: str = DEFAULT_OVERLAY_CALENDAR_POSITION,
     zone_rects: Sequence[tuple[int, int, int, int]] = (),
+    months: int = 1,
 ) -> tuple[int, int, int, int] | None:
-    """Draw a small monthly calendar card (JBS OVR-06) inside ``panel_rect``.
+    """Draw a calendar card (JBS OVR-06) inside ``panel_rect``.
 
-    The card shows the month of ``now`` (default: the current date) with
-    today highlighted.  The requested corner is tried first, then the
-    remaining corners in a fixed order; the first one clear of every
-    obstacle in ``zone_rects`` wins.  Returns the drawn rectangle in
-    canvas pixels, or ``None`` when no corner is clear or the panel is
-    too small.
+    With ``months`` of 1 (the default, and every value except 3) the card
+    shows the month of ``now`` (default: the current date) with today
+    highlighted.  With ``months`` of 3 the previous, current, and next
+    months are drawn as a row of cards (a column when the panel is tall
+    but narrow); today is highlighted in the current month only, and all
+    three cards share one title height so the block keeps an even shape.
+    The requested corner is tried first, then the remaining corners in a
+    fixed order; the first one clear of every obstacle in ``zone_rects``
+    wins.  Returns the drawn rectangle in canvas pixels, or ``None`` when
+    no corner is clear or the panel is too small.
     """
     month_day = (now or datetime.now()).date()
+    months = 3 if months == 3 else 1
     panel_x, panel_y, panel_w, panel_h = panel_rect
     draw = ImageDraw.Draw(image)
     # Sizing follows the physical panel height so fractional-scale
@@ -475,40 +530,102 @@ def draw_calendar_panel(
     today_font = _overlay_font(day_size, bold=True)
     head_font = _overlay_font(max(8, day_size - 2))
     cell_w = int(draw.textlength("31", font=day_font)) + 2 * max(2, day_size // 4)
-    title_h = max(12, _text_height(draw, month_day.strftime("%B %Y"), title_font))
+    if months == 1:
+        # The pre-0.2.58 single-card geometry: the title height follows the
+        # month actually shown.
+        title_h = max(12, _text_height(draw, month_day.strftime("%B %Y"), title_font))
+    else:
+        # One shared title height for every card, derived from a probe
+        # covering all month names, so the block geometry is independent
+        # of the months shown.
+        title_h = max(12, _text_height(draw, CALENDAR_TITLE_HEIGHT_PROBE, title_font))
     row_h = max(12, int(day_size * 1.45))
     pad = max(8, panel_h // 90)
     gap = max(3, day_size // 3)
     card_w = 7 * cell_w + 2 * pad
     card_h = pad + title_h + gap + 7 * row_h + pad
     margin = max(8, panel_h // 100)
-    if card_w > panel_w - 2 * margin or card_h > panel_h - 2 * margin:
+    order = _corner_order(position)
+    if months == 1:
+        if card_w > panel_w - 2 * margin or card_h > panel_h - 2 * margin:
+            return None
+        for corner in order:
+            x = panel_x + margin if corner.endswith("left") else panel_x + panel_w - card_w - margin
+            y = panel_y + margin if corner.startswith("top") else panel_y + panel_h - card_h - margin
+            rect = (x, y, x + card_w, y + card_h)
+            if not all(not _overlaps(rect, zone) for zone in zone_rects):
+                continue
+            _draw_calendar_card(
+                draw,
+                rect,
+                month_day,
+                today=month_day,
+                title_font=title_font,
+                day_font=day_font,
+                today_font=today_font,
+                head_font=head_font,
+                cell_w=cell_w,
+                row_h=row_h,
+                pad=pad,
+                gap=gap,
+                title_h=title_h,
+            )
+            return rect
         return None
-    order = list(OVERLAY_CALENDAR_POSITIONS)
-    if position in order:
-        order.remove(position)
-        order.insert(0, position)
+    # Three months: a row of cards when the width allows, otherwise a
+    # column; the whole block must stay inside one clear corner.
+    month_starts = [_month_start(month_day, offset) for offset in (-1, 0, 1)]
+    block_w_row, block_h_row = 3 * card_w + 2 * gap, card_h
+    block_w_col, block_h_col = card_w, 3 * card_h + 2 * gap
+    block_sizes = []
+    if block_w_row <= panel_w - 2 * margin and block_h_row <= panel_h - 2 * margin:
+        block_sizes.append((block_w_row, block_h_row))
+    if block_w_col <= panel_w - 2 * margin and block_h_col <= panel_h - 2 * margin:
+        block_sizes.append((block_w_col, block_h_col))
+    if not block_sizes:
+        return None
     for corner in order:
-        x = panel_x + margin if corner.endswith("left") else panel_x + panel_w - card_w - margin
-        y = panel_y + margin if corner.startswith("top") else panel_y + panel_h - card_h - margin
-        rect = (x, y, x + card_w, y + card_h)
-        if all(not _overlaps(rect, zone) for zone in zone_rects):
-            _draw_calendar_card(draw, rect, month_day, title_font, day_font, today_font, head_font, cell_w, row_h, pad, gap, title_h)
+        for block_w, block_h in block_sizes:
+            x = panel_x + margin if corner.endswith("left") else panel_x + panel_w - block_w - margin
+            y = panel_y + margin if corner.startswith("top") else panel_y + panel_h - block_h - margin
+            rect = (x, y, x + block_w, y + block_h)
+            if not all(not _overlaps(rect, zone) for zone in zone_rects):
+                continue
+            for index, card_month in enumerate(month_starts):
+                if block_h == block_h_row:
+                    card_x = x + index * (card_w + gap)
+                    card_rect = (card_x, y, card_x + card_w, y + card_h)
+                else:
+                    card_y = y + index * (card_h + gap)
+                    card_rect = (x, card_y, x + card_w, card_y + card_h)
+                is_current = (
+                    card_month.year == month_day.year and card_month.month == month_day.month
+                )
+                _draw_calendar_card(
+                    draw,
+                    card_rect,
+                    card_month,
+                    today=card_month if is_current else None,
+                    title_font=title_font,
+                    day_font=day_font,
+                    today_font=today_font,
+                    head_font=head_font,
+                    cell_w=cell_w,
+                    row_h=row_h,
+                    pad=pad,
+                    gap=gap,
+                    title_h=title_h,
+                )
             return rect
     return None
-
-
-def _text_height(
-    draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont | ImageFont.ImageFont
-) -> int:
-    _, top, _, bottom = draw.textbbox((0, 0), text, font=font)
-    return int(bottom - top)
 
 
 def _draw_calendar_card(
     draw: ImageDraw.ImageDraw,
     rect: tuple[int, int, int, int],
     month_day: date,
+    *,
+    today: date | None,
     title_font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
     day_font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
     today_font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
@@ -550,7 +667,7 @@ def _draw_calendar_card(
                 x + pad + (column + 0.5) * cell_w,
                 grid_top + (week_index + 1.5) * row_h,
             )
-            is_today = day_number == month_day.day
+            is_today = today is not None and day_number == today.day
             if is_today:
                 half_w = max(3, cell_w * 0.42)
                 half_h = max(3, row_h * 0.42)
@@ -630,7 +747,8 @@ def apply_overlays(
 
     ``panels`` are canvas-coordinate regions, one per picture that was
     composed; each receives the enabled metadata lines for its own
-    picture, and a monthly calendar card when the profile enables one.
+    picture, and a calendar card (one or three months) when the profile
+    enables one.
     Failures on individual panels (missing metadata, no-draw zone
     collisions) skip that panel only.  The composed file is rewritten
     only when at least one panel was drawn.
@@ -685,6 +803,7 @@ def apply_overlays(
                         now=now,
                         position=profile.overlay_calendar_position,
                         zone_rects=obstacles,
+                        months=calendar_view_months(profile.overlay_calendar_view),
                     )
                     if calendar_rect is None:
                         calendar_reason = "blocked by no-draw zones" if obstacles else "panel too small"
@@ -716,6 +835,7 @@ def render_overlay_preview(
     zones: Sequence[NoDrawZone] | None = None,
     show_calendar: bool = False,
     calendar_position: str = DEFAULT_OVERLAY_CALENDAR_POSITION,
+    calendar_view: str = DEFAULT_OVERLAY_CALENDAR_VIEW,
     now: datetime | None = None,
 ) -> Path:
     """Render a standalone overlay preview image for one picture.
@@ -723,9 +843,9 @@ def render_overlay_preview(
     The picture is fitted into ``width``×``height`` with the given fit
     mode and a single whole-canvas overlay panel is drawn with the
     enabled metadata lines and, when ``show_calendar`` is set, the
-    monthly calendar card.  "All monitors" no-draw zones are honored in
-    canvas coordinates; per-monitor zones are ignored (a preview is a
-    single virtual screen).
+    calendar card (one or three months per ``calendar_view``).  "All
+    monitors" no-draw zones are honored in canvas coordinates;
+    per-monitor zones are ignored (a preview is a single virtual screen).
     """
     info = read_picture_info(image_path)
     lines = []
@@ -754,6 +874,7 @@ def render_overlay_preview(
                 now=now,
                 position=calendar_position,
                 zone_rects=obstacles,
+                months=calendar_view_months(calendar_view),
             )
     out = Path(out_path)
     if out.suffix.lower() in {".jpg", ".jpeg"}:

@@ -4,6 +4,13 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.58] - 2026-12-19
+
+### Added
+
+- **One-month / three-month calendar view** (JBS 6.1 "one month" / "three month" calendar effect; roadmap section 6, "one- and three-month calendar choices"): the calendar overlay on **Settings → Overlays → Picture information** gains a **View** choice beside the existing **Position** choice — **One month** (current month, the default, and the pre-0.2.58 behavior) or **Three months** (previous, current, and next month as a row of cards, a column when the corner panel is narrow). In the three-month view today is highlighted in the current month only, and all three cards share one title height so the block keeps an even shape across month and year boundaries. The choice is per profile (saved and reloaded like every other profile field), and `mint-background-switcher overlay-preview <image> [--profile NAME]` renders the saved view so a preview of the Settings window matches what the wallpaper will show.
+- Bumped the package version to `0.2.58`.
+
 ## [0.2.57] - 2026-12-18
 
 ### Changed

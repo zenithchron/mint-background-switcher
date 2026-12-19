@@ -14,7 +14,9 @@ from .paths import config_file, xdg_config_dir
 from .sources import MAX_WEB_SOURCES, coerce_web_sources, normalize_web_proxy
 from .overlays import (
     DEFAULT_OVERLAY_CALENDAR_POSITION,
+    DEFAULT_OVERLAY_CALENDAR_VIEW,
     OVERLAY_CALENDAR_POSITIONS,
+    OVERLAY_CALENDAR_VIEWS,
     NoDrawZone,
     coerce_no_draw_zones,
 )
@@ -296,6 +298,12 @@ def _coerce_overlay_calendar_position(value: Any) -> str:
     if isinstance(value, str) and value in OVERLAY_CALENDAR_POSITIONS:
         return value
     return DEFAULT_OVERLAY_CALENDAR_POSITION
+
+
+def _coerce_overlay_calendar_view(value: Any) -> str:
+    if isinstance(value, str) and value in OVERLAY_CALENDAR_VIEWS:
+        return value
+    return DEFAULT_OVERLAY_CALENDAR_VIEW
 
 
 def _coerce_web_proxy(value: Any) -> str:
@@ -644,6 +652,12 @@ class Profile:
     # Appended last so the legacy positional-argument order stays stable (see
     # tests/test_config.py::test_postcard_background_preserves_legacy_profile_positional_arguments).
     polaroid_overlap: float = DEFAULT_POLAROID_OVERLAP
+    # Calendar overlay view: "one-month" (current month, the default) or
+    # "three-month" (previous, current, and next months, JBS
+    # one-/three-month calendar parity). Appended last so the legacy
+    # positional-argument order stays stable (see
+    # tests/test_config.py::test_postcard_background_preserves_legacy_profile_positional_arguments).
+    overlay_calendar_view: str = DEFAULT_OVERLAY_CALENDAR_VIEW
 
     @classmethod
     def from_dict(cls, name: str, data: dict[str, Any]) -> "Profile":
@@ -741,6 +755,9 @@ class Profile:
                 data.get("polaroid_overlap", DEFAULT_POLAROID_OVERLAP),
                 DEFAULT_POLAROID_OVERLAP,
             ),
+            overlay_calendar_view=_coerce_overlay_calendar_view(
+                data.get("overlay_calendar_view")
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -805,6 +822,7 @@ class Profile:
             "polaroid_background": self.polaroid_background,
             "polaroid_spacing": self.polaroid_spacing,
             "polaroid_overlap": self.polaroid_overlap,
+            "overlay_calendar_view": self.overlay_calendar_view,
         }
 
     def folders_for_monitor(self, monitor_name: str) -> list[str]:

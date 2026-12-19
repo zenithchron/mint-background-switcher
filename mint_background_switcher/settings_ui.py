@@ -104,6 +104,7 @@ from .sources import (
 from .state import is_first_run, load_state_unlocked, mark_first_run_seen
 from .overlays import (
     DEFAULT_OVERLAY_CALENDAR_POSITION,
+    DEFAULT_OVERLAY_CALENDAR_VIEW,
     MAX_NO_DRAW_ZONES,
     MAX_ZONE_COORD,
     NoDrawZone,
@@ -152,6 +153,13 @@ OVERLAY_CALENDAR_POSITION_CHOICES = (
     ("Bottom left", "bottom-left"),
     ("Top right", "top-right"),
     ("Top left", "top-left"),
+)
+# (display label, stored value) for the calendar overlay view choice:
+# one month (current) or three months (previous, current, next), JBS
+# one-/three-month calendar parity.
+OVERLAY_CALENDAR_VIEW_CHOICES = (
+    ("One month", "one-month"),
+    ("Three months", "three-month"),
 )
 # (display label, API value) for the Wallhaven search dialog sort choice.
 WALLHAVEN_SORT_CHOICES = (
@@ -767,6 +775,9 @@ class SettingsApp(tk.Tk):
         self.overlay_calendar_var = tk.BooleanVar(value=False)
         self.overlay_calendar_position_var = tk.StringVar(
             value=OVERLAY_CALENDAR_POSITION_CHOICES[0][0]
+        )
+        self.overlay_calendar_view_var = tk.StringVar(
+            value=OVERLAY_CALENDAR_VIEW_CHOICES[0][0]
         )
         self.no_draw_zones_status_var = tk.StringVar(value="")
         self._no_draw_zones_display: list[tuple[str, int, int, int, int]] = []
@@ -1527,7 +1538,7 @@ class SettingsApp(tk.Tk):
         overlay_calendar_row.pack(fill=tk.X, pady=(2, 0))
         self.overlay_calendar_checkbutton = ttk.Checkbutton(
             overlay_calendar_row,
-            text="Show calendar (current month, today highlighted)",
+            text="Show calendar (today highlighted)",
             variable=self.overlay_calendar_var,
         )
         self.overlay_calendar_checkbutton.pack(side=tk.LEFT)
@@ -1543,6 +1554,18 @@ class SettingsApp(tk.Tk):
         # The dirty-state snapshot reads this combo directly (its StringVar is
         # not written on selection), so refresh the indicator explicitly.
         self.overlay_calendar_position_combo.bind(
+            "<<ComboboxSelected>>", self._on_profile_field_change
+        )
+        ttk.Label(overlay_calendar_row, text="View:").pack(side=tk.LEFT, padx=(16, 4))
+        self.overlay_calendar_view_combo = ttk.Combobox(
+            overlay_calendar_row,
+            state="readonly",
+            width=13,
+            values=[label for label, _ in OVERLAY_CALENDAR_VIEW_CHOICES],
+        )
+        self.overlay_calendar_view_combo.set(OVERLAY_CALENDAR_VIEW_CHOICES[0][0])
+        self.overlay_calendar_view_combo.pack(side=tk.LEFT)
+        self.overlay_calendar_view_combo.bind(
             "<<ComboboxSelected>>", self._on_profile_field_change
         )
         overlay_zones_frame = ttk.LabelFrame(self.overlays_tab, text="No-draw zones", padding=(10, 6))
@@ -2390,6 +2413,10 @@ class SettingsApp(tk.Tk):
         self.overlay_calendar_position_var.set(position_label)
         # The save path reads the combo's display, so keep it in sync here.
         self.overlay_calendar_position_combo.set(position_label)
+        view_labels = {value: label for label, value in OVERLAY_CALENDAR_VIEW_CHOICES}
+        view_label = view_labels.get(profile.overlay_calendar_view, OVERLAY_CALENDAR_VIEW_CHOICES[0][0])
+        self.overlay_calendar_view_var.set(view_label)
+        self.overlay_calendar_view_combo.set(view_label)
         self._no_draw_zones_display = [
             (zone.monitor, zone.left, zone.top, zone.width, zone.height)
             for zone in profile.no_draw_zones
@@ -3077,6 +3104,15 @@ class SettingsApp(tk.Tk):
         )
         position_values = {label: value for label, value in OVERLAY_CALENDAR_POSITION_CHOICES}
         overlay_calendar_position = position_values.get(position_label, DEFAULT_OVERLAY_CALENDAR_POSITION)
+        overlay_calendar_view_combo = vars(self).get("overlay_calendar_view_combo")
+        overlay_calendar_view_var = vars(self).get("overlay_calendar_view_var")
+        view_label = (
+            overlay_calendar_view_combo.get()
+            if overlay_calendar_view_combo is not None
+            else (overlay_calendar_view_var.get() if overlay_calendar_view_var is not None else "")
+        )
+        view_values = {label: value for label, value in OVERLAY_CALENDAR_VIEW_CHOICES}
+        overlay_calendar_view = view_values.get(view_label, DEFAULT_OVERLAY_CALENDAR_VIEW)
         zones_display = vars(self).get("_no_draw_zones_display")
         if zones_display is None:
             no_draw_zones = list(existing.no_draw_zones) if existing is not None else []
@@ -3143,6 +3179,7 @@ class SettingsApp(tk.Tk):
             overlay_date=overlay_date,
             overlay_calendar=overlay_calendar,
             overlay_calendar_position=overlay_calendar_position,
+            overlay_calendar_view=overlay_calendar_view,
             no_draw_zones=no_draw_zones,
             previous_hotkey=previous_hotkey,
             redraw_hotkey=redraw_hotkey,

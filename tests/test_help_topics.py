@@ -97,10 +97,10 @@ def test_bodies_keep_the_key_facts_accurate():
     assert "Add folder..." in bodies["getting-started"]
     assert "Register hotkeys" in bodies["rotation"]
     assert "Black Screen" in bodies["black-screen"]
-    # The overlay calendar is a single-month card (the three-month calendar
-    # is the separate `calendar` effect, not an overlay).
-    assert "one-month calendar card" in bodies["overlays"]
-    assert "three-month" not in bodies["overlays"]
+    # The overlay calendar card offers a view choice: one month (current,
+    # the default) or three months, both drawn by the overlay engine.
+    assert "one month (current, the default) or three months" in bodies["overlays"]
+    assert "today highlighted" in bodies["overlays"]
     # Button labels the help quotes must match the real UI.
     assert "Clear All..." in bodies["never-show-again"]
     # Storage paths the help promises must be the real ones.

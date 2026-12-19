@@ -363,6 +363,7 @@ def test_profile_context_stays_visible_on_every_settings_page(monkeypatch, tmp_p
                 app.overlay_date_checkbutton,
                 app.overlay_calendar_checkbutton,
                 app.overlay_calendar_position_combo,
+                app.overlay_calendar_view_combo,
                 app.no_draw_zones_list,
                 app.no_draw_monitor_combo,
                 app.no_draw_x_entry,
@@ -4358,29 +4359,38 @@ def test_settings_overlay_calendar_toggles_saves_and_reloads(monkeypatch, tmp_pa
         # Off by default, visible on the overlays tab inside the pinned window.
         assert app.overlay_calendar_var.get() is False
         assert app.overlay_calendar_position_var.get() == "Bottom right"
+        assert app.overlay_calendar_view_var.get() == "One month"
         assert is_descendant(app.overlay_calendar_checkbutton, app.overlays_tab)
         assert app.overlay_calendar_checkbutton.winfo_ismapped()
         assert app.overlay_calendar_checkbutton.winfo_width() >= app.overlay_calendar_checkbutton.winfo_reqwidth()
         assert app.overlay_calendar_position_combo.winfo_ismapped()
         assert app.overlay_calendar_position_combo.winfo_width() >= app.overlay_calendar_position_combo.winfo_reqwidth()
+        assert app.overlay_calendar_view_combo.winfo_ismapped()
+        assert app.overlay_calendar_view_combo.winfo_width() >= app.overlay_calendar_view_combo.winfo_reqwidth()
 
         app.overlay_calendar_var.set(True)
-        # Select the position through the real widget (a user's dropdown choice),
-        # not the backing StringVar: the save path must pick up the combo display.
+        # Select the position and view through the real widgets (a user's
+        # dropdown choices), not the backing StringVars: the save path must
+        # pick up the combo displays.
         app.overlay_calendar_position_combo.set("Top left")
+        app.overlay_calendar_view_combo.set("Three months")
         assert app._save_current() is True
         saved = settings_ui.load_config().get_profile("Default")
         assert saved.overlay_calendar is True
         assert saved.overlay_calendar_position == "top-left"
+        assert saved.overlay_calendar_view == "three-month"
 
         # Change the widgets, then reload from the saved profile.
         app.overlay_calendar_var.set(False)
         app.overlay_calendar_position_combo.set("Bottom right")
+        app.overlay_calendar_view_combo.set("One month")
         app._load_profile("Default")
         assert app.overlay_calendar_var.get() is True
         assert app.overlay_calendar_position_var.get() == "Top left"
-        # The dropdown display reflects the saved position after reload.
+        assert app.overlay_calendar_view_var.get() == "Three months"
+        # The dropdown displays reflect the saved position and view after reload.
         assert app.overlay_calendar_position_combo.get() == "Top left"
+        assert app.overlay_calendar_view_combo.get() == "Three months"
     finally:
         app.destroy()
 
@@ -4395,6 +4405,7 @@ def test_settings_loads_overlay_calendar_from_saved_profile(monkeypatch, tmp_pat
                 name="Default",
                 overlay_calendar=True,
                 overlay_calendar_position="bottom-left",
+                overlay_calendar_view="three-month",
             )
         },
     )
@@ -4406,8 +4417,10 @@ def test_settings_loads_overlay_calendar_from_saved_profile(monkeypatch, tmp_pat
         app.update()
         assert app.overlay_calendar_var.get() is True
         assert app.overlay_calendar_position_var.get() == "Bottom left"
-        # The dropdown display matches the saved position on startup.
+        assert app.overlay_calendar_view_var.get() == "Three months"
+        # The dropdown displays match the saved position and view on startup.
         assert app.overlay_calendar_position_combo.get() == "Bottom left"
+        assert app.overlay_calendar_view_combo.get() == "Three months"
     finally:
         app.destroy()
 
@@ -6720,7 +6733,7 @@ def test_row_edits_mark_profile_dirty_and_revert_restores(monkeypatch, tmp_path)
         app._revert_current()
         assert app.profile_is_dirty() is False
 
-        # Overlay toggles and calendar position
+        # Overlay toggles and calendar position/view
         app.overlay_title_var.set(True)
         assert app.profile_is_dirty() is True
         app.overlay_title_var.set(False)
@@ -6729,6 +6742,9 @@ def test_row_edits_mark_profile_dirty_and_revert_restores(monkeypatch, tmp_path)
         app.overlay_calendar_position_combo.event_generate("<<ComboboxSelected>>")
         assert app.profile_is_dirty() is True
         assert app.unsaved_var.get() == "Unsaved"
+        app.overlay_calendar_view_combo.set("Three months")
+        app.overlay_calendar_view_combo.event_generate("<<ComboboxSelected>>")
+        assert app.profile_is_dirty() is True
 
         app._revert_current()
         assert app.profile_is_dirty() is False

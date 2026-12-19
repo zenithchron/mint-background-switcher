@@ -22,7 +22,13 @@ from .config_io import (
 from .diagnostics import collect_diagnostics, render_report, report_json, write_report
 from .hotkeys import HOTKEY_ACTIONS, register_all_cinnamon_hotkeys, register_cinnamon_hotkey
 from .monitor import detect_monitors
-from .overlays import DEFAULT_OVERLAY_CALENDAR_POSITION, overlays_enabled, read_picture_info, render_overlay_preview
+from .overlays import (
+    DEFAULT_OVERLAY_CALENDAR_POSITION,
+    DEFAULT_OVERLAY_CALENDAR_VIEW,
+    overlays_enabled,
+    read_picture_info,
+    render_overlay_preview,
+)
 from .paths import application_desktop_file, config_file, state_file, startup_guard_file, startup_log_file
 from .rescue import run_rescue
 from .sources import (
@@ -844,11 +850,13 @@ def main(argv: list[str] | None = None) -> int:
                 zones = profile.no_draw_zones
                 show_calendar = profile.overlay_calendar
                 calendar_position = profile.overlay_calendar_position
+                calendar_view = profile.overlay_calendar_view
             else:
                 show_title = show_artist = show_date = True
                 zones = []
                 show_calendar = True
                 calendar_position = DEFAULT_OVERLAY_CALENDAR_POSITION
+                calendar_view = DEFAULT_OVERLAY_CALENDAR_VIEW
             out = Path(args.out).expanduser() if args.out else image_path.with_name(f"overlay-preview{image_path.suffix or '.png'}")
             render_overlay_preview(
                 image_path,
@@ -863,6 +871,7 @@ def main(argv: list[str] | None = None) -> int:
                 zones=zones,
                 show_calendar=show_calendar,
                 calendar_position=calendar_position,
+                calendar_view=calendar_view,
             )
             print(out)
         except (ValueError, OSError, WorkingDirectoryError) as exc:
