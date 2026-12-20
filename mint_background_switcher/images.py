@@ -388,6 +388,28 @@ def is_usable_image(path: str | Path) -> bool:
     return True
 
 
+def _decode_source(image_path: str) -> Image.Image:
+    """Open one source picture, reporting decode failures as ImageDecodeError.
+
+    The decompression-bomb warning is escalated to an error so a picture that
+    trips Pillow's size guard is treated as undecodable: the caller skips and
+    discards it instead of aborting the composition or risking a memory blow-up.
+    """
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            return open_image(image_path)
+    except (
+        OSError,
+        SyntaxError,
+        ValueError,
+        Image.DecompressionBombError,
+        Image.DecompressionBombWarning,
+    ) as exc:
+        raise ImageDecodeError(image_path) from exc
+
+
 def build_fade_frames(
     old_path: str | Path,
     new_path: str | Path,
@@ -741,7 +763,7 @@ def compose_per_monitor(
         if not image_path:
             continue
         panel = fit_image(
-            open_image(image_path),
+            _decode_source(image_path),
             (monitor.width, monitor.height),
             fit_mode=fit_mode,
             bar_color=bar_color,
@@ -783,7 +805,7 @@ def compose_montage(
             if cell_width <= 0 or cell_height <= 0:
                 continue
             tile = fit_image(
-                open_image(image_path),
+                _decode_source(image_path),
                 (cell_width, cell_height),
                 fit_mode=fit_mode,
                 bar_color=bar_color,
@@ -802,18 +824,7 @@ def _collage_tile(
 ) -> Image.Image:
     """Fit one complete source image into an asymmetric collage cell."""
 
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", Image.DecompressionBombWarning)
-            source = open_image(image_path)
-    except (
-        OSError,
-        SyntaxError,
-        ValueError,
-        Image.DecompressionBombError,
-        Image.DecompressionBombWarning,
-    ) as exc:
-        raise ImageDecodeError(image_path) from exc
+    source = _decode_source(image_path)
     return fit_image(source, size, fit_mode=fit_mode, bar_color=bar_color)
 
 
@@ -1903,7 +1914,7 @@ def compose_span(
     fit_mode: str = "fit_bars",
 ) -> Path:
     width, height, _, _ = virtual_canvas(monitors)
-    fitted = fit_image(open_image(image_path), (width, height), fit_mode=fit_mode, bar_color=bar_color)
+    fitted = fit_image(_decode_source(image_path), (width, height), fit_mode=fit_mode, bar_color=bar_color)
     return _save_png_atomic(fitted, output_path)
 
 

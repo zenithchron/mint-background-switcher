@@ -413,6 +413,56 @@ def test_compose_montage_applies_fit_mode_to_cells(tmp_path: Path):
     assert stretch.getpixel((49, 49)) == (255, 0, 0)
 
 
+def test_compose_span_reports_corrupt_source_as_decode_error(tmp_path: Path):
+    corrupt = tmp_path / "corrupt.png"
+    corrupt.write_bytes(b"definitely not a PNG")
+    with pytest.raises(images_module.ImageDecodeError) as excinfo:
+        compose_span([Monitor("A", 100, 100, 0, 0)], str(corrupt), tmp_path / "out.png")
+    assert excinfo.value.image_path == str(corrupt)
+    assert not (tmp_path / "out.png").exists()
+
+
+def test_compose_span_reports_truncated_image_as_decode_error(tmp_path: Path):
+    source = tmp_path / "source.png"
+    Image.new("RGB", (60, 40), (10, 20, 30)).save(source)
+    data = source.read_bytes()
+    truncated = tmp_path / "truncated.png"
+    truncated.write_bytes(data[: len(data) // 2])
+    with pytest.raises(images_module.ImageDecodeError) as excinfo:
+        compose_span([Monitor("A", 100, 100, 0, 0)], str(truncated), tmp_path / "out.png")
+    assert excinfo.value.image_path == str(truncated)
+
+
+def test_compose_per_monitor_reports_corrupt_source_as_decode_error(tmp_path: Path):
+    healthy = tmp_path / "ok.png"
+    Image.new("RGB", (80, 60), (1, 2, 3)).save(healthy)
+    corrupt = tmp_path / "bad.png"
+    corrupt.write_bytes(b"not image bytes at all")
+    with pytest.raises(images_module.ImageDecodeError) as excinfo:
+        compose_per_monitor(
+            [Monitor("A", 100, 100, 0, 0), Monitor("B", 100, 100, 100, 0)],
+            {"A": str(healthy), "B": str(corrupt)},
+            tmp_path / "out.png",
+        )
+    assert excinfo.value.image_path == str(corrupt)
+    assert not (tmp_path / "out.png").exists()
+
+
+def test_compose_montage_reports_corrupt_source_as_decode_error(tmp_path: Path):
+    healthy = tmp_path / "ok.png"
+    Image.new("RGB", (80, 60), (1, 2, 3)).save(healthy)
+    corrupt = tmp_path / "bad.png"
+    corrupt.write_bytes(b"garbage bytes")
+    with pytest.raises(images_module.ImageDecodeError) as excinfo:
+        compose_montage(
+            [Monitor("A", 200, 120, 0, 0)],
+            {"A": [str(healthy), str(corrupt), str(healthy), str(healthy)]},
+            tmp_path / "out.png",
+        )
+    assert excinfo.value.image_path == str(corrupt)
+    assert not (tmp_path / "out.png").exists()
+
+
 def test_scan_images_recursive(tmp_path: Path):
     nested = tmp_path / "nested"
     nested.mkdir()

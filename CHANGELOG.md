@@ -4,6 +4,13 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.59] - 2026-12-20
+
+### Changed
+
+- **Corrupt or unreadable pictures no longer abort a wallpaper rotation** (roadmap section 2, "skip and transactionally discard corrupt or unreadable images in every rendering mode"). Previously, a source file that failed to decode while its wallpaper was being composed (corrupt bytes, a truncated download, or a picture that trips Pillow's decompression-bomb guard) crashed the whole switch in span, montage, same, shared, and per-monitor layouts — the collage, postcard, and polaroid layouts already skipped such pictures. Now the failing source is skipped and transactionally discarded from the rotation pool, and the switch re-draws from the remaining sources and applies a normal wallpaper. The source file itself is always left untouched (treated as read-only input), and the discard participates in the switch's transaction: if the switch later fails, the discard is rolled back with it. If every source in the pool ends up undecodable, the switch falls back to the existing safe non-sticky black wallpaper (rotation resumes automatically when usable sources return); in per-monitor mode a monitor whose own pool drains sends the whole switch to that same fallback rather than applying a picture to only some monitors. This is intentionally a background-only reliability fix: it changes what the rotation engine does when a source fails, adds no new Settings control, and the behavior is covered by the automated test suite (dry-run and live paths, every layout, and the black-fallback edge).
+- Bumped the package version to `0.2.59`.
+
 ## [0.2.58] - 2026-12-19
 
 ### Added

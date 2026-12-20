@@ -1436,27 +1436,47 @@ def _switch_once_with_state(
             )
             action = "black-fallback"
         else:
-            image = _draw_one_from_pool(
-                state,
-                pool,
-                _profile_bucket(profile, "span"),
-                rng=rng,
-                sequential=profile.sequential,
-                orientation=single_orientation,
-            )
-            wallpaper = compose_span(monitors, image, wallpaper_path, bar_color=profile.bar_color, fit_mode=profile.fit_mode)
-            images_used = [image]
-            overlay_panels = [panel_for_span(monitors, image)]
-            lockscreen_note, overlay_note = _apply_composed_wallpaper(
-                profile,
-                wallpaper,
-                dry_run=dry_run,
-                rng=rng,
-                cancelled=cancelled,
-                monitors=monitors,
-                overlay_panels=overlay_panels,
-                fade_source=fade_source,
-            )
+            while True:
+                _cancel_if_requested(cancelled)
+                try:
+                    image = _draw_one_from_pool(
+                        state,
+                        pool,
+                        _profile_bucket(profile, "span"),
+                        rng=rng,
+                        sequential=profile.sequential,
+                        orientation=single_orientation,
+                    )
+                except ValueError:
+                    image = None
+                if image is None:
+                    wallpaper, lockscreen_note = _apply_black_fallback(
+                        profile,
+                        monitors,
+                        wallpaper_path,
+                        dry_run=dry_run,
+                        cancelled=cancelled,
+                    )
+                    action = "black-fallback"
+                    break
+                try:
+                    wallpaper = compose_span(monitors, image, wallpaper_path, bar_color=profile.bar_color, fit_mode=profile.fit_mode)
+                except ImageDecodeError as exc:
+                    _discard_from_pool(pool, exc.image_path)
+                    continue
+                images_used = [image]
+                overlay_panels = [panel_for_span(monitors, image)]
+                lockscreen_note, overlay_note = _apply_composed_wallpaper(
+                    profile,
+                    wallpaper,
+                    dry_run=dry_run,
+                    rng=rng,
+                    cancelled=cancelled,
+                    monitors=monitors,
+                    overlay_panels=overlay_panels,
+                    fade_source=fade_source,
+                )
+                break
     elif profile.mode == "montage":
         pool = _load_image_pool(
             [*shared_folders, *web_folders],
@@ -1483,37 +1503,54 @@ def _switch_once_with_state(
             )
             action = "black-fallback"
         else:
-            chosen = _draw_from_pool(
-                state,
-                pool,
-                _profile_bucket(profile, "montage"),
-                len(monitors) * 4,
-                rng=rng,
-                sequential=profile.sequential,
-            )
-            montage_by_monitor = {
-                monitor.name: chosen[index * 4 : (index + 1) * 4]
-                for index, monitor in enumerate(monitors)
-            }
-            images_used = chosen
-            wallpaper = compose_montage(
-                monitors,
-                montage_by_monitor,
-                wallpaper_path,
-                bar_color=profile.bar_color,
-                fit_mode=profile.fit_mode,
-            )
-            # Multi-picture layouts have no single picture to describe;
-            # overlays apply to per-picture panels only (Overlays tab).
-            lockscreen_note, overlay_note = _apply_composed_wallpaper(
-                profile,
-                wallpaper,
-                dry_run=dry_run,
-                rng=rng,
-                cancelled=cancelled,
-                monitors=monitors,
-                fade_source=fade_source,
-            )
+            while True:
+                _cancel_if_requested(cancelled)
+                chosen = _draw_from_pool(
+                    state,
+                    pool,
+                    _profile_bucket(profile, "montage"),
+                    len(monitors) * 4,
+                    rng=rng,
+                    sequential=profile.sequential,
+                )
+                if not chosen:
+                    wallpaper, lockscreen_note = _apply_black_fallback(
+                        profile,
+                        monitors,
+                        wallpaper_path,
+                        dry_run=dry_run,
+                        cancelled=cancelled,
+                    )
+                    action = "black-fallback"
+                    break
+                montage_by_monitor = {
+                    monitor.name: chosen[index * 4 : (index + 1) * 4]
+                    for index, monitor in enumerate(monitors)
+                }
+                try:
+                    wallpaper = compose_montage(
+                        monitors,
+                        montage_by_monitor,
+                        wallpaper_path,
+                        bar_color=profile.bar_color,
+                        fit_mode=profile.fit_mode,
+                    )
+                except ImageDecodeError as exc:
+                    _discard_from_pool(pool, exc.image_path)
+                    continue
+                images_used = chosen
+                # Multi-picture layouts have no single picture to describe;
+                # overlays apply to per-picture panels only (Overlays tab).
+                lockscreen_note, overlay_note = _apply_composed_wallpaper(
+                    profile,
+                    wallpaper,
+                    dry_run=dry_run,
+                    rng=rng,
+                    cancelled=cancelled,
+                    monitors=monitors,
+                    fade_source=fade_source,
+                )
+                break
     elif profile.mode == "collage":
         pool = _load_image_pool(
             [*shared_folders, *web_folders],
@@ -1801,34 +1838,55 @@ def _switch_once_with_state(
             )
             action = "black-fallback"
         else:
-            image = _draw_one_from_pool(
-                state,
-                pool,
-                _profile_bucket(profile, "same"),
-                rng=rng,
-                sequential=profile.sequential,
-                orientation=single_orientation,
-            )
-            selections = {monitor.name: image for monitor in monitors}
-            images_used = [image]
-            wallpaper = compose_per_monitor(
-                monitors,
-                selections,
-                wallpaper_path,
-                bar_color=profile.bar_color,
-                fit_mode=profile.fit_mode,
-            )
-            overlay_panels = panels_for_monitors(monitors, selections)
-            lockscreen_note, overlay_note = _apply_composed_wallpaper(
-                profile,
-                wallpaper,
-                dry_run=dry_run,
-                rng=rng,
-                cancelled=cancelled,
-                monitors=monitors,
-                overlay_panels=overlay_panels,
-                fade_source=fade_source,
-            )
+            while True:
+                _cancel_if_requested(cancelled)
+                try:
+                    image = _draw_one_from_pool(
+                        state,
+                        pool,
+                        _profile_bucket(profile, "same"),
+                        rng=rng,
+                        sequential=profile.sequential,
+                        orientation=single_orientation,
+                    )
+                except ValueError:
+                    image = None
+                if image is None:
+                    wallpaper, lockscreen_note = _apply_black_fallback(
+                        profile,
+                        monitors,
+                        wallpaper_path,
+                        dry_run=dry_run,
+                        cancelled=cancelled,
+                    )
+                    action = "black-fallback"
+                    break
+                monitor_selections = {monitor.name: image for monitor in monitors}
+                try:
+                    wallpaper = compose_per_monitor(
+                        monitors,
+                        monitor_selections,
+                        wallpaper_path,
+                        bar_color=profile.bar_color,
+                        fit_mode=profile.fit_mode,
+                    )
+                except ImageDecodeError as exc:
+                    _discard_from_pool(pool, exc.image_path)
+                    continue
+                selections = monitor_selections
+                images_used = [image]
+                overlay_panels = panels_for_monitors(monitors, selections)
+                lockscreen_note, overlay_note = _apply_composed_wallpaper(
+                    profile,
+                    wallpaper,
+                    dry_run=dry_run,
+                    rng=rng,
+                    cancelled=cancelled,
+                    monitors=monitors,
+                    overlay_panels=overlay_panels,
+                    fade_source=fade_source,
+                )
+                break
     elif profile.mode == "shared":
         pool = _load_image_pool(
             [*shared_folders, *web_folders],
@@ -1855,36 +1913,53 @@ def _switch_once_with_state(
             )
             action = "black-fallback"
         else:
-            chosen = _draw_from_pool(
-                state,
-                pool,
-                _profile_bucket(profile, "shared"),
-                len(monitors),
-                rng=rng,
-                sequential=profile.sequential,
-                orientations=orientation_requirements,
-            )
-            for monitor, image in zip(monitors, chosen):
-                selections[monitor.name] = image
-            images_used = chosen
-            wallpaper = compose_per_monitor(
-                monitors,
-                selections,
-                wallpaper_path,
-                bar_color=profile.bar_color,
-                fit_mode=profile.fit_mode,
-            )
-            overlay_panels = panels_for_monitors(monitors, selections)
-            lockscreen_note, overlay_note = _apply_composed_wallpaper(
-                profile,
-                wallpaper,
-                dry_run=dry_run,
-                rng=rng,
-                cancelled=cancelled,
-                monitors=monitors,
-                overlay_panels=overlay_panels,
-                fade_source=fade_source,
-            )
+            while True:
+                _cancel_if_requested(cancelled)
+                chosen = _draw_from_pool(
+                    state,
+                    pool,
+                    _profile_bucket(profile, "shared"),
+                    len(monitors),
+                    rng=rng,
+                    sequential=profile.sequential,
+                    orientations=orientation_requirements,
+                )
+                if not chosen:
+                    wallpaper, lockscreen_note = _apply_black_fallback(
+                        profile,
+                        monitors,
+                        wallpaper_path,
+                        dry_run=dry_run,
+                        cancelled=cancelled,
+                    )
+                    action = "black-fallback"
+                    break
+                monitor_selections = {monitor.name: image for monitor, image in zip(monitors, chosen)}
+                try:
+                    wallpaper = compose_per_monitor(
+                        monitors,
+                        monitor_selections,
+                        wallpaper_path,
+                        bar_color=profile.bar_color,
+                        fit_mode=profile.fit_mode,
+                    )
+                except ImageDecodeError as exc:
+                    _discard_from_pool(pool, exc.image_path)
+                    continue
+                selections = monitor_selections
+                images_used = chosen
+                overlay_panels = panels_for_monitors(monitors, selections)
+                lockscreen_note, overlay_note = _apply_composed_wallpaper(
+                    profile,
+                    wallpaper,
+                    dry_run=dry_run,
+                    rng=rng,
+                    cancelled=cancelled,
+                    monitors=monitors,
+                    overlay_panels=overlay_panels,
+                    fade_source=fade_source,
+                )
+                break
     else:
         pools_by_monitor: dict[str, _ImagePool] = {}
         missing_monitors: list[str] = []
@@ -1919,35 +1994,67 @@ def _switch_once_with_state(
             )
             action = "black-fallback"
         else:
-            for position, monitor in enumerate(monitors):
-                image = _draw_one_from_pool(
-                    state,
-                    pools_by_monitor[monitor.name],
-                    _profile_bucket(profile, f"monitor:{monitor.name}"),
+            while True:
+                _cancel_if_requested(cancelled)
+                try:
+                    for position, monitor in enumerate(monitors):
+                        if monitor.name in selections:
+                            continue
+                        image = _draw_one_from_pool(
+                            state,
+                            pools_by_monitor[monitor.name],
+                            _profile_bucket(profile, f"monitor:{monitor.name}"),
+                            rng=rng,
+                            sequential=profile.sequential,
+                            orientation=orientation_requirements[position] if orientation_requirements else None,
+                        )
+                        selections[monitor.name] = image
+                        images_used.append(image)
+                except ValueError:
+                    pass
+                if len(selections) != len(monitors):
+                    # A monitor pool drained mid-retry (its last sources were
+                    # undecodable): fall back to black and report no sources,
+                    # mirroring the missing-monitors fallback above.
+                    selections.clear()
+                    images_used = []
+                    wallpaper, lockscreen_note = _apply_black_fallback(
+                        profile,
+                        monitors,
+                        wallpaper_path,
+                        dry_run=dry_run,
+                        cancelled=cancelled,
+                    )
+                    action = "black-fallback"
+                    break
+                try:
+                    wallpaper = compose_per_monitor(
+                        monitors,
+                        selections,
+                        wallpaper_path,
+                        bar_color=profile.bar_color,
+                        fit_mode=profile.fit_mode,
+                    )
+                except ImageDecodeError as exc:
+                    failed = exc.image_path
+                    for monitor in monitors:
+                        if selections.get(monitor.name) == failed:
+                            _discard_from_pool(pools_by_monitor[monitor.name], failed)
+                            del selections[monitor.name]
+                            images_used = [image for image in images_used if image != failed]
+                    continue
+                overlay_panels = panels_for_monitors(monitors, selections)
+                lockscreen_note, overlay_note = _apply_composed_wallpaper(
+                    profile,
+                    wallpaper,
+                    dry_run=dry_run,
                     rng=rng,
-                    sequential=profile.sequential,
-                    orientation=orientation_requirements[position] if orientation_requirements else None,
+                    cancelled=cancelled,
+                    monitors=monitors,
+                    overlay_panels=overlay_panels,
+                    fade_source=fade_source,
                 )
-                selections[monitor.name] = image
-                images_used.append(image)
-            wallpaper = compose_per_monitor(
-                monitors,
-                selections,
-                wallpaper_path,
-                bar_color=profile.bar_color,
-                fit_mode=profile.fit_mode,
-            )
-            overlay_panels = panels_for_monitors(monitors, selections)
-            lockscreen_note, overlay_note = _apply_composed_wallpaper(
-                profile,
-                wallpaper,
-                dry_run=dry_run,
-                rng=rng,
-                cancelled=cancelled,
-                monitors=monitors,
-                overlay_panels=overlay_panels,
-                fade_source=fade_source,
-            )
+                break
 
     if next_slot is not None:
         state.wallpaper_slot = next_slot

@@ -920,6 +920,232 @@ def test_collage_decode_retry_is_bounded_before_safe_black_fallback(monkeypatch,
         ]
 
 
+def test_span_mode_skips_corrupt_source_and_uses_healthy_image(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    cfg = service.load_config()
+    cfg.get_profile("P").mode = "span"
+    save_config(cfg)
+    image_dir = tmp_path / "images"
+    _write_images(image_dir, count=3)
+    corrupt = image_dir / "corrupt.png"
+    corrupt.write_bytes(b"not image bytes")
+
+    for seed in range(12):
+        result = switch_once("P", dry_run=True, rng=random.Random(seed))
+        assert result.action == "next"
+        assert len(result.images) == 1
+        assert result.images[0] != str(corrupt.resolve())
+
+
+def test_span_mode_all_corrupt_sources_fall_back_to_black(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    cfg = service.load_config()
+    cfg.get_profile("P").mode = "span"
+    save_config(cfg)
+    image_dir = tmp_path / "images"
+    _write_images(image_dir, count=2)
+    for path in image_dir.iterdir():
+        path.write_bytes(b"corrupt")
+
+    result = switch_once("P", dry_run=True, rng=random.Random(3))
+
+    assert result.action == "black-fallback"
+    assert result.images == []
+    with Image.open(result.wallpaper) as wallpaper:
+        assert wallpaper.getcolors(maxcolors=wallpaper.width * wallpaper.height) == [
+            (wallpaper.width * wallpaper.height, (0, 0, 0))
+        ]
+
+
+def test_same_mode_skips_corrupt_source_and_uses_healthy_image(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    monkeypatch.setenv("MBS_TEST_MONITORS", "A:100x80+0+0,B:120x80+100+0")
+    image_dir = tmp_path / "images"
+    _write_images(image_dir, count=3)
+    corrupt = image_dir / "corrupt.png"
+    corrupt.write_bytes(b"not image bytes")
+    cfg = service.load_config()
+    cfg.get_profile("P").mode = "same"
+    save_config(cfg)
+
+    for seed in range(12):
+        result = switch_once("P", dry_run=True, rng=random.Random(seed))
+        assert result.action == "next"
+        assert len(result.images) == 1
+        assert result.images[0] != str(corrupt.resolve())
+
+
+def test_shared_mode_skips_corrupt_source_and_uses_healthy_images(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    monkeypatch.setenv("MBS_TEST_MONITORS", "A:100x80+0+0,B:120x80+100+0")
+    image_dir = tmp_path / "images"
+    _write_images(image_dir, count=3)
+    corrupt = image_dir / "corrupt.png"
+    corrupt.write_bytes(b"not image bytes")
+    cfg = service.load_config()
+    cfg.get_profile("P").mode = "shared"
+    save_config(cfg)
+
+    for seed in range(12):
+        result = switch_once("P", dry_run=True, rng=random.Random(seed))
+        assert result.action == "next"
+        assert len(result.images) == 2
+        assert all(path != str(corrupt.resolve()) for path in result.images)
+
+
+def test_montage_mode_skips_corrupt_source_and_uses_healthy_images(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    image_dir = tmp_path / "images"
+    _write_images(image_dir, count=8)
+    corrupt = image_dir / "corrupt.png"
+    corrupt.write_bytes(b"not image bytes")
+    cfg = service.load_config()
+    cfg.get_profile("P").mode = "montage"
+    save_config(cfg)
+
+    for seed in range(8):
+        result = switch_once("P", dry_run=True, rng=random.Random(seed))
+        assert result.action == "next"
+        assert len(result.images) == 8
+        assert all(path != str(corrupt.resolve()) for path in result.images)
+
+
+def test_per_monitor_mode_skips_corrupt_source_and_uses_healthy_images(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    monkeypatch.setenv("MBS_TEST_MONITORS", "A:100x80+0+0,B:120x80+100+0")
+    folder_a = tmp_path / "images-a"
+    folder_b = tmp_path / "images-b"
+    _write_images(folder_a, count=2)
+    (folder_a / "corrupt.png").write_bytes(b"not image bytes")
+    _write_images(folder_b, count=2)
+    cfg = service.load_config()
+    profile = cfg.get_profile("P")
+    profile.mode = "per-monitor"
+    profile.monitor_folders = {"A": [str(folder_a)], "B": [str(folder_b)]}
+    save_config(cfg)
+
+    for seed in range(12):
+        result = switch_once("P", dry_run=True, rng=random.Random(seed))
+        assert result.action == "next"
+        assert len(result.images) == 2
+        assert all(path != str((folder_a / "corrupt.png").resolve()) for path in result.images)
+        # Each monitor keeps its own folder's picture (no cross-monitor leak).
+        assert sum(1 for path in result.images if Path(path).parent == folder_a.resolve()) == 1
+        assert sum(1 for path in result.images if Path(path).parent == folder_b.resolve()) == 1
+
+
+def test_all_corrupt_sources_fall_back_to_black_in_every_mode(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    image_dir = tmp_path / "images"
+    _write_images(image_dir, count=2)
+    for path in image_dir.iterdir():
+        path.write_bytes(b"corrupt")
+    cfg = service.load_config()
+    profile = cfg.get_profile("P")
+
+    for mode in ("span", "same", "shared", "montage"):
+        profile.mode = mode
+        save_config(cfg)
+        result = switch_once("P", dry_run=True, rng=random.Random(3))
+        assert result.action == "black-fallback"
+        assert result.images == []
+
+    profile.mode = "per-monitor"
+    profile.monitor_folders = {"A": [str(image_dir)], "B": [str(image_dir)]}
+    save_config(cfg)
+    result = switch_once("P", dry_run=True, rng=random.Random(3))
+    assert result.action == "black-fallback"
+    assert result.images == []
+
+
+def test_per_monitor_partial_pool_drain_black_fallback_reports_no_images(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    folder_a = tmp_path / "only-corrupt"
+    folder_a.mkdir()
+    (folder_a / "corrupt.png").write_bytes(b"not an image")
+    folder_b = tmp_path / "healthy"
+    _write_images(folder_b, count=1)
+    cfg = service.load_config()
+    profile = cfg.get_profile("P")
+    profile.mode = "per-monitor"
+    profile.monitor_folders = {"A": [str(folder_a)], "B": [str(folder_b)]}
+    save_config(cfg)
+
+    result = switch_once("P", dry_run=True, rng=random.Random(5))
+
+    assert result.action == "black-fallback"
+    assert result.images == []
+    with Image.open(result.wallpaper) as wallpaper:
+        assert wallpaper.getcolors(maxcolors=wallpaper.width * wallpaper.height) == [
+            (wallpaper.width * wallpaper.height, (0, 0, 0))
+        ]
+
+
+def test_live_span_switch_persistently_discards_corrupt_source(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    cfg = service.load_config()
+    cfg.get_profile("P").mode = "span"
+    save_config(cfg)
+    image_dir = tmp_path / "images"
+    for path in list(image_dir.iterdir()):
+        path.unlink()
+    healthy = image_dir / "good.png"
+    Image.new("RGB", (160, 100), (8, 8, 168)).save(healthy)
+    corrupt = image_dir / "corrupt.png"
+    corrupt.write_bytes(b"truncated or wrong bytes")
+    calls: list[tuple] = []
+
+    class _FakeDesktopSetter:
+        def __init__(self, dry_run: bool = False):
+            self.dry_run = dry_run
+
+        def apply(self, *_args, **_kwargs):
+            calls.append("apply")
+
+        def apply_black(self, _image_path, _desktop: str = "auto"):
+            calls.append("apply_black")
+
+    monkeypatch.setattr("mint_background_switcher.service.DesktopSetter", _FakeDesktopSetter)
+
+    for seed in range(3):
+        result = switch_once("P", dry_run=False, rng=random.Random(seed))
+        assert result.action == "next"
+        assert result.images == [str(healthy)]
+    assert calls == ["apply"] * 3
+    # The corrupt source file itself is never modified or deleted.
+    assert corrupt.read_bytes() == b"truncated or wrong bytes"
+
+
+def test_live_span_switch_all_corrupt_sources_falls_back_to_black(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    cfg = service.load_config()
+    cfg.get_profile("P").mode = "span"
+    save_config(cfg)
+    image_dir = tmp_path / "images"
+    _write_images(image_dir, count=2)
+    for path in image_dir.iterdir():
+        path.write_bytes(b"corrupt")
+    calls: list[tuple] = []
+
+    class _FakeDesktopSetter:
+        def __init__(self, dry_run: bool = False):
+            self.dry_run = dry_run
+
+        def apply(self, *_args, **_kwargs):
+            calls.append(("apply",))
+
+        def apply_black(self, image_path, desktop: str = "auto"):
+            calls.append(("apply_black", Path(image_path).name, desktop, self.dry_run))
+
+    monkeypatch.setattr("mint_background_switcher.service.DesktopSetter", _FakeDesktopSetter)
+
+    result = switch_once("P", dry_run=False, rng=random.Random(7))
+
+    assert result.action == "black-fallback"
+    assert result.images == []
+    assert calls == [("apply_black", "P-active-1.png", "unknown", False)]
+
+
 def test_postcard_mode_uses_configured_images_per_monitor_size_tilt_and_background(monkeypatch, tmp_path: Path):
     _setup_profile(monkeypatch, tmp_path)
     cfg = service.load_config()

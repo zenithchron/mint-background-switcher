@@ -33,7 +33,7 @@ UI work must preserve all profile/config fields, callbacks, update safety, sourc
 
 ### 2. Reliability before feature breadth
 
-1. Skip and transactionally discard corrupt or unreadable images in every rendering mode rather than aborting a rotation.
+1. Skip and transactionally discard corrupt or unreadable images in every rendering mode rather than aborting a rotation. Shipped in `0.2.59`: a source that stops decoding mid-composition (corrupt bytes, truncated file, or a Pillow decompression-bomb guard) is skipped and transactionally discarded from the rotation pool, and the switch re-draws from the remaining sources — in span, montage, same, shared, and per-monitor modes (collage, postcard, and polaroid already had it). The offending file is never modified or deleted; when every source in the pool is undecodable the switch falls back to the safe non-sticky black wallpaper, and in per-monitor mode a monitor whose pool drains keeps the whole switch on that same fallback instead of applying a partial picture.
 2. Make safe-start fail when `xrandr` or monitor discovery fails instead of reporting false readiness. Shipped in `0.2.57`: the safe-start readiness check uses strict monitor detection — a missing or failing `xrandr`, or a report with zero connected monitors, keeps startup not-ready with the concrete reason logged, while dry runs, the CLI, diagnostics, and the Settings window keep the headless virtual-panel fallback.
 3. Add real Linux Mint acceptance coverage for monitor hotplug, fractional scaling, Cinnamon application, tray behavior, privacy transitions, suspend/resume, and long-running schedules.
 
