@@ -106,6 +106,7 @@ def test_source_label_uses_provider_prefix(tmp_path):
 
     feed_url = "https://example.com/gallery.rss"
     search_url = "https://wallhaven.cc/api/v1/search?q=landscape"
+    pixabay_url = "https://pixabay.com/api/?q=landscape"
     url = "https://example.com/pic.jpg"
 
     def _picture(source_type: str, source_url: str | None) -> CachedPicture:
@@ -116,6 +117,7 @@ def test_source_label_uses_provider_prefix(tmp_path):
 
     assert _source_label(_picture("feed", feed_url)).startswith("[feed] ")
     assert _source_label(_picture("wallhaven", search_url)).startswith("[wallhaven] ")
+    assert _source_label(_picture("pixabay", pixabay_url)).startswith("[pixabay] ")
     assert _source_label(_picture("url", url)) == url
     assert _source_label(_picture("orphan", None)) == "source removed from settings"
 

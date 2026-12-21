@@ -110,7 +110,7 @@ def test_cli_diagnostics_counts_wallhaven_searches_and_masks_them(monkeypatch, t
     assert cli.main(["diagnostics"]) == 0
     output = capsys.readouterr().out
 
-    assert "Web sources: 2 (1 feed(s), 1 Wallhaven search(es)), shown masked" in output
+    assert "Web sources: 2 (1 feed(s), 1 Wallhaven search(es), 0 Pixabay search(es)), shown masked" in output
     assert "https://wallhaven.cc (Wallhaven search)" in output
     assert "https://example.com (feed)" in output
     # No part of the search query may leak into the shareable report.

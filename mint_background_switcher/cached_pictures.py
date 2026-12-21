@@ -75,6 +75,8 @@ def _source_label(picture: CachedPicture) -> str:
         label = f"[feed] {picture.source_url}"
     elif picture.source_type == "wallhaven" and picture.source_url:
         label = f"[wallhaven] {picture.source_url}"
+    elif picture.source_type == "pixabay" and picture.source_url:
+        label = f"[pixabay] {picture.source_url}"
     elif picture.source_url:
         label = picture.source_url
     else:

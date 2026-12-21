@@ -10,17 +10,24 @@ from PIL import Image
 from mint_background_switcher.config import Profile
 from mint_background_switcher.sources import (
     MAX_WEB_SOURCES,
+    PIXABAY_MAX_IMAGES,
+    PIXABAY_SEARCH_BASE,
     WEB_FEED_TYPE,
+    WEB_PIXABAY_TYPE,
     WEB_WALLHAVEN_TYPE,
     WALLHAVEN_MAX_IMAGES,
     WALLHAVEN_SEARCH_BASE,
     WebSourceCancelled,
     WebSourceFetchError,
+    build_pixabay_search_url,
     build_wallhaven_search_url,
     coerce_web_sources,
     extract_feed_image_urls,
+    extract_pixabay_image_urls,
     extract_wallhaven_image_urls,
+    pixabay_search_field_errors,
     refresh_web_sources,
+    validate_pixabay_url,
     validate_web_url,
     validate_wallhaven_url,
     wallhaven_search_field_errors,
@@ -45,8 +52,13 @@ def _feed_xml(items: list[str]) -> bytes:
     return f"<rss version=\"2.0\"><channel>{body}</channel></rss>".encode()
 
 
-def _profile_with(*entries: dict) -> Profile:
-    return Profile(name="P", shared_folders=[], web_sources=list(entries))
+def _profile_with(*entries: dict, pixabay_api_key: str = "") -> Profile:
+    return Profile(
+        name="P",
+        shared_folders=[],
+        web_sources=list(entries),
+        pixabay_api_key=pixabay_api_key,
+    )
 
 
 class _FakeFetcher:
@@ -969,6 +981,415 @@ def test_refresh_wallhaven_raises_when_cancelled(tmp_path):
     with pytest.raises(WebSourceCancelled):
         refresh_web_sources(
             _profile_with({"type": WEB_WALLHAVEN_TYPE, "url": search_url}),
+            tmp_path,
+            fetch=fetcher,
+            now=1000.0,
+            cancelled=lambda: True,
+        )
+    assert fetcher.calls == []
+
+
+# ---------------------------------------------------------------------------
+# Pixabay search sources
+# ---------------------------------------------------------------------------
+
+PIXABAY_KEY = "freekey-0123456789"
+
+
+def _pixabay_listing(urls: list[str]) -> bytes:
+    """Build a minimal Pixabay search-listing JSON document."""
+    hits = [{"id": index + 1, "largeImageURL": url} for index, url in enumerate(urls)]
+    return json.dumps({"total": len(hits), "totalHits": len(hits), "hits": hits}).encode()
+
+
+def test_validate_pixabay_url_only_accepts_the_search_endpoint():
+    assert validate_pixabay_url(PIXABAY_SEARCH_BASE) == PIXABAY_SEARCH_BASE
+    with_query = PIXABAY_SEARCH_BASE + "?q=landscape&safesearch=true"
+    assert validate_pixabay_url(with_query) == with_query
+    # http (not https), other hosts, other paths, and garbage are all rejected
+    assert validate_pixabay_url("http://pixabay.com/api/") is None
+    assert validate_pixabay_url("https://www.pixabay.com/api/") is None
+    assert validate_pixabay_url("https://pixabay.com/api/latest") is None
+    assert validate_pixabay_url("https://pixabay.com/") is None
+    assert validate_pixabay_url("https://evil.example.com/api/") is None
+    assert validate_pixabay_url("not a url") is None
+    assert validate_pixabay_url(None) is None
+    # a stored URL carrying the API key is dropped, never fetched
+    assert validate_pixabay_url(PIXABAY_SEARCH_BASE + f"?q=x&key={PIXABAY_KEY}") is None
+
+
+def test_pixabay_search_field_errors_all_optional():
+    assert pixabay_search_field_errors() == []
+    assert pixabay_search_field_errors(q="", orientation="", category="", min_width="", order="") == []
+
+
+def test_pixabay_search_field_errors_query_too_long():
+    errors = pixabay_search_field_errors(q="x" * 101)
+    assert len(errors) == 1
+    assert "100" in errors[0]
+    # the boundary value is valid
+    assert pixabay_search_field_errors(q="x" * 100) == []
+
+
+def test_pixabay_search_field_errors_orientation_category_order():
+    for good in ("all", "horizontal", "vertical"):
+        assert pixabay_search_field_errors(orientation=good) == []
+    assert pixabay_search_field_errors(orientation="diagonal")
+    for good in ("backgrounds", "nature", "animals", "food"):
+        assert pixabay_search_field_errors(category=good) == []
+    assert pixabay_search_field_errors(category="not-a-category")
+    for good in ("popular", "latest"):
+        assert pixabay_search_field_errors(order=good) == []
+    assert pixabay_search_field_errors(order="oldest")
+    assert pixabay_search_field_errors(orientation="", category="", order="") == []
+
+
+def test_pixabay_search_field_errors_min_width():
+    assert pixabay_search_field_errors(min_width="1920") == []
+    assert pixabay_search_field_errors(min_width="0") == []
+    assert pixabay_search_field_errors(min_width="100000") == []
+    for bad in ("100001", "-1", "19.20", "abc", ""):
+        if bad:
+            assert pixabay_search_field_errors(min_width=bad), bad
+    assert pixabay_search_field_errors(min_width=" 1920 ") == []  # surrounding whitespace is tolerated
+
+
+def test_build_pixabay_search_url_builds_query_from_fields():
+    url = build_pixabay_search_url(
+        q="landscape sunset", orientation="horizontal", category="backgrounds", min_width="1920", order="latest"
+    )
+    assert url == (
+        PIXABAY_SEARCH_BASE
+        + "?q=landscape+sunset&orientation=horizontal&category=backgrounds&min_width=1920&order=latest"
+        + "&safesearch=true&per_page=10"
+    )
+    # every produced URL passes the stored-entry validator and never carries a key
+    assert validate_pixabay_url(url) == url
+    assert "key=" not in url
+
+
+def test_build_pixabay_search_url_invalid_fields_return_none():
+    assert build_pixabay_search_url(q="x" * 101) is None
+    assert build_pixabay_search_url(orientation="diagonal") is None
+    assert build_pixabay_search_url(category="nope") is None
+    assert build_pixabay_search_url(min_width="100001") is None
+    assert build_pixabay_search_url(order="oldest") is None
+
+
+def test_extract_pixabay_image_urls_prefers_best_available_field():
+    listing = json.dumps(
+        {
+            "hits": [
+                {
+                    "imageURL": "https://cdn.pixabay.com/photo/a.jpg",
+                    "fullHDURL": "https://cdn.pixabay.com/photo/a-hd.jpg",
+                    "largeImageURL": "https://cdn.pixabay.com/photo/a-large.jpg",
+                },
+                {
+                    "fullHDURL": "https://cdn.pixabay.com/photo/b-hd.jpg",
+                    "largeImageURL": "https://cdn.pixabay.com/photo/b-large.jpg",
+                },
+                {"largeImageURL": "https://cdn.pixabay.com/photo/c.jpg"},
+            ]
+        }
+    ).encode()
+    assert extract_pixabay_image_urls(listing) == [
+        "https://cdn.pixabay.com/photo/a.jpg",
+        "https://cdn.pixabay.com/photo/b-hd.jpg",
+        "https://cdn.pixabay.com/photo/c.jpg",
+    ]
+
+
+def test_extract_pixabay_image_urls_dedupes_and_bounds_limit():
+    a = "https://cdn.pixabay.com/photo/a.jpg"
+    b = "https://cdn.pixabay.com/photo/b.jpg"
+    listing = _pixabay_listing([a, a, b] + [f"https://cdn.pixabay.com/photo/e{i}.jpg" for i in range(20)])
+    urls = extract_pixabay_image_urls(listing)
+    assert len(urls) == PIXABAY_MAX_IMAGES
+    assert urls[0] == a
+    assert urls[1] == b
+    assert len(set(urls)) == len(urls)
+
+
+def test_extract_pixabay_image_urls_malformed_or_empty_listing():
+    assert extract_pixabay_image_urls(b"") == []
+    assert extract_pixabay_image_urls(b"{not json") == []
+    assert extract_pixabay_image_urls(b"[1, 2, 3]") == []
+    assert extract_pixabay_image_urls(json.dumps({"total": 0}).encode()) == []
+    assert extract_pixabay_image_urls(json.dumps({"hits": "nope"}).encode()) == []
+    assert extract_pixabay_image_urls(json.dumps({"hits": [1, "x", None]}).encode()) == []
+    # hits without a usable http(s) image URL are skipped
+    listing = json.dumps(
+        {"hits": [{"largeImageURL": "ftp://pixabay.com/x.jpg"}, {"largeImageURL": 5}, {"pageURL": "https://pixabay.com/p/1"}]}
+    ).encode()
+    assert extract_pixabay_image_urls(listing) == []
+
+
+def test_coerce_web_sources_keeps_pixabay_type_and_drops_keyed_url():
+    search = PIXABAY_SEARCH_BASE + "?q=landscape"
+    entries = coerce_web_sources(
+        [
+            {"type": WEB_PIXABAY_TYPE, "url": search},
+            # a pixabay-typed entry pointing anywhere else is dropped
+            {"type": WEB_PIXABAY_TYPE, "url": "https://evil.example.com/api/"},
+            # a stored URL carrying the API key is dropped, never fetched
+            {"type": WEB_PIXABAY_TYPE, "url": PIXABAY_SEARCH_BASE + f"?q=x&key={PIXABAY_KEY}"},
+            # the same search URL de-dupes against the kept entry (first wins)
+            {"url": search},
+        ]
+    )
+    assert entries == [{"type": WEB_PIXABAY_TYPE, "url": search}]
+
+
+def test_web_source_cached_count_pixabay_counts_sidecar_listed_pictures(tmp_path):
+    cache_dir = web_source_cache_dir(tmp_path)
+    search_url = PIXABAY_SEARCH_BASE + "?q=landscape"
+    img_a = "https://cdn.pixabay.com/photo/a.jpg"
+    img_b = "https://cdn.pixabay.com/photo/b.jpg"
+    entry = {"type": WEB_PIXABAY_TYPE, "url": search_url}
+    assert web_source_cached_count(cache_dir, entry) == 0
+    cache_dir.mkdir(parents=True)
+    (cache_dir / feed_stem_sidecar_name(search_url)).write_text(
+        json.dumps([web_source_stem(img_a), web_source_stem(img_b)]), encoding="utf-8"
+    )
+    (cache_dir / (web_source_stem(img_a) + ".png")).write_bytes(_png_bytes())
+    assert web_source_cached_count(cache_dir, entry) == 1
+    (cache_dir / (web_source_stem(img_b) + ".png")).write_bytes(_png_bytes())
+    assert web_source_cached_count(cache_dir, entry) == 2
+
+
+def test_refresh_pixabay_appends_profile_key_to_listing_request(tmp_path):
+    search_url = PIXABAY_SEARCH_BASE + "?q=landscape"
+    img_a = "https://cdn.pixabay.com/photo/a.jpg"
+    listing_url = PIXABAY_SEARCH_BASE + f"?q=landscape&key={PIXABAY_KEY}"
+    fetcher = _FakeFetcher(**{listing_url: _pixabay_listing([img_a]), img_a: _png_bytes()})
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_PIXABAY_TYPE, "url": search_url}, pixabay_api_key=PIXABAY_KEY),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["refreshed"]
+    assert fetcher.calls == [listing_url, img_a]
+    # the stored search URL never carries the key
+    assert "key=" not in search_url
+    cache_dir = web_source_cache_dir(tmp_path)
+    names = sorted(p.name for p in cache_dir.iterdir())
+    assert names == sorted(
+        [
+            web_source_stem(img_a) + ".png",
+            feed_stem_sidecar_name(search_url),
+        ]
+    )
+
+
+def test_refresh_pixabay_within_window_is_cached_without_fetching(tmp_path):
+    search_url = PIXABAY_SEARCH_BASE
+    img_a = "https://cdn.pixabay.com/photo/a.jpg"
+    listing_url = PIXABAY_SEARCH_BASE + f"?key={PIXABAY_KEY}"
+    fetcher = _FakeFetcher(**{listing_url: _pixabay_listing([img_a]), img_a: _png_bytes()})
+    profile = _profile_with({"type": WEB_PIXABAY_TYPE, "url": search_url}, pixabay_api_key=PIXABAY_KEY)
+    refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    assert fetcher.calls == [listing_url, img_a]
+
+    statuses = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0 + 3600.0)
+    assert [s.status for s in statuses] == ["cached"]
+    assert "1 image(s) cached" in statuses[0].detail
+    assert fetcher.calls == [listing_url, img_a]  # no re-fetch inside the window
+
+
+def test_refresh_pixabay_missing_key_fails_without_fetching(tmp_path):
+    search_url = PIXABAY_SEARCH_BASE + "?q=landscape"
+    fetcher = _FakeFetcher()
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_PIXABAY_TYPE, "url": search_url}), tmp_path, fetch=fetcher, now=1000.0
+    )
+    assert [s.status for s in statuses] == ["failed"]
+    assert "no Pixabay API key set" in statuses[0].detail
+    assert fetcher.calls == []
+    assert not web_source_cache_dir(tmp_path).exists()
+
+
+def test_refresh_pixabay_key_removed_keeps_stale_images(tmp_path):
+    search_url = PIXABAY_SEARCH_BASE + "?q=landscape"
+    img_a = "https://cdn.pixabay.com/photo/a.jpg"
+    listing_url = PIXABAY_SEARCH_BASE + f"?q=landscape&key={PIXABAY_KEY}"
+    fetcher = _FakeFetcher(**{listing_url: _pixabay_listing([img_a]), img_a: _png_bytes()})
+    with_key = _profile_with({"type": WEB_PIXABAY_TYPE, "url": search_url}, pixabay_api_key=PIXABAY_KEY)
+    first = refresh_web_sources(with_key, tmp_path, fetch=fetcher, now=1000.0)
+    assert first[0].status == "refreshed"
+    cache_dir = web_source_cache_dir(tmp_path)
+    assert (cache_dir / (web_source_stem(img_a) + ".png")).is_file()
+
+    # the profile lost its key: cached copies survive, nothing is fetched
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_PIXABAY_TYPE, "url": search_url}),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0 + 90_000.0,
+        force_refresh=True,
+    )
+    assert [s.status for s in statuses] == ["stale-kept"]
+    assert "no Pixabay API key set" in statuses[0].detail
+    assert "cached copies kept" in statuses[0].detail
+    assert (cache_dir / (web_source_stem(img_a) + ".png")).is_file()
+
+
+def test_refresh_pixabay_rejected_key_reports_rejection(tmp_path):
+    search_url = PIXABAY_SEARCH_BASE + "?q=landscape"
+    listing_url = PIXABAY_SEARCH_BASE + f"?q=landscape&key={PIXABAY_KEY}"
+    fetcher = _FakeFetcher(**{listing_url: WebSourceFetchError("HTTP Error 400: Bad Request")})
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_PIXABAY_TYPE, "url": search_url}, pixabay_api_key=PIXABAY_KEY),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["failed"]
+    assert "Pixabay rejected the request (HTTP 400)" in statuses[0].detail
+
+
+def test_refresh_pixabay_fetch_failure_detail_never_contains_the_api_key(tmp_path):
+    # The real _fetch_url wraps every failure as
+    # WebSourceFetchError(f"{reason} ({full request URL})") — the request
+    # URL carries the profile's API key. The status detail is shown in CLI
+    # output and the Settings refresh dialog, so it must carry only the
+    # stored keyless search URL.
+    search_url = PIXABAY_SEARCH_BASE + "?q=landscape"
+    listing_url = PIXABAY_SEARCH_BASE + f"?q=landscape&key={PIXABAY_KEY}"
+    fetcher = _FakeFetcher(
+        **{
+            listing_url: WebSourceFetchError(
+                f"<urlopen error [Errno -3] Temporary failure in name resolution> ({listing_url})"
+            )
+        }
+    )
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_PIXABAY_TYPE, "url": search_url}, pixabay_api_key=PIXABAY_KEY),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["failed"]
+    assert PIXABAY_KEY not in statuses[0].detail
+    assert "key=" not in statuses[0].detail
+    assert search_url in statuses[0].detail
+    assert "Temporary failure in name resolution" in statuses[0].detail
+
+
+def test_refresh_pixabay_prunes_images_dropped_from_search(tmp_path):
+    search_url = PIXABAY_SEARCH_BASE + "?q=landscape"
+    listing_url = PIXABAY_SEARCH_BASE + f"?q=landscape&key={PIXABAY_KEY}"
+    img_a = "https://cdn.pixabay.com/photo/a.jpg"
+    img_b = "https://cdn.pixabay.com/photo/b.jpg"
+    fetcher = _FakeFetcher(
+        **{listing_url: _pixabay_listing([img_a, img_b]), img_a: _png_bytes(), img_b: _png_bytes()}
+    )
+    profile = _profile_with({"type": WEB_PIXABAY_TYPE, "url": search_url}, pixabay_api_key=PIXABAY_KEY)
+    refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    cache_dir = web_source_cache_dir(tmp_path)
+    assert (cache_dir / (web_source_stem(img_b) + ".png")).is_file()
+
+    # the search now only lists img_a; img_b's cache file is pruned
+    fetcher.by_url[listing_url] = _pixabay_listing([img_a])
+    statuses = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0 + 90_000.0, force_refresh=True)
+    assert [s.status for s in statuses] == ["refreshed"]
+    assert not (cache_dir / (web_source_stem(img_b) + ".png")).is_file()
+    assert (cache_dir / (web_source_stem(img_a) + ".png")).is_file()
+
+
+def test_refresh_pixabay_removed_from_profile_prunes_sidecar_and_images(tmp_path):
+    search_url = PIXABAY_SEARCH_BASE + "?q=landscape"
+    listing_url = PIXABAY_SEARCH_BASE + f"?q=landscape&key={PIXABAY_KEY}"
+    img_a = "https://cdn.pixabay.com/photo/a.jpg"
+    fetcher = _FakeFetcher(**{listing_url: _pixabay_listing([img_a]), img_a: _png_bytes()})
+    profile = _profile_with({"type": WEB_PIXABAY_TYPE, "url": search_url}, pixabay_api_key=PIXABAY_KEY)
+    refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    cache_dir = web_source_cache_dir(tmp_path)
+    assert (cache_dir / feed_stem_sidecar_name(search_url)).is_file()
+
+    # profile no longer lists the search: a subsequent refresh prunes its files
+    statuses = refresh_web_sources(_profile_with(pixabay_api_key=PIXABAY_KEY), tmp_path, fetch=fetcher, now=1000.0)
+    assert statuses == []
+    assert not (cache_dir / feed_stem_sidecar_name(search_url)).is_file()
+    assert not (cache_dir / (web_source_stem(img_a) + ".png")).is_file()
+
+
+def test_refresh_pixabay_offline_keeps_stale_images(tmp_path):
+    search_url = PIXABAY_SEARCH_BASE + "?q=landscape"
+    listing_url = PIXABAY_SEARCH_BASE + f"?q=landscape&key={PIXABAY_KEY}"
+    img_a = "https://cdn.pixabay.com/photo/a.jpg"
+    fetcher = _FakeFetcher(**{listing_url: _pixabay_listing([img_a]), img_a: _png_bytes()})
+    profile = _profile_with({"type": WEB_PIXABAY_TYPE, "url": search_url}, pixabay_api_key=PIXABAY_KEY)
+    first = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    assert first[0].status == "refreshed"
+
+    fetcher.by_url[listing_url] = WebSourceFetchError("connection timed out")
+    statuses = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0 + 90_000.0, force_refresh=True)
+    assert [s.status for s in statuses] == ["stale-kept"]
+    assert "connection timed out" in statuses[0].detail
+    assert (web_source_cache_dir(tmp_path) / (web_source_stem(img_a) + ".png")).is_file()
+
+
+def test_refresh_pixabay_empty_listing_reports_empty(tmp_path):
+    search_url = PIXABAY_SEARCH_BASE + "?q=nothing-found-here"
+    listing_url = PIXABAY_SEARCH_BASE + f"?q=nothing-found-here&key={PIXABAY_KEY}"
+    fetcher = _FakeFetcher(**{listing_url: _pixabay_listing([])})
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_PIXABAY_TYPE, "url": search_url}, pixabay_api_key=PIXABAY_KEY),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["empty"]
+    assert "no image URLs" in statuses[0].detail
+
+
+def test_refresh_pixabay_dry_run_never_fetches(tmp_path):
+    search_url = PIXABAY_SEARCH_BASE + "?q=landscape"
+    listing_url = PIXABAY_SEARCH_BASE + f"?q=landscape&key={PIXABAY_KEY}"
+    img_a = "https://cdn.pixabay.com/photo/a.jpg"
+    fetcher = _FakeFetcher(**{listing_url: _pixabay_listing([img_a]), img_a: _png_bytes()})
+    profile = _profile_with({"type": WEB_PIXABAY_TYPE, "url": search_url}, pixabay_api_key=PIXABAY_KEY)
+    statuses = refresh_web_sources(profile, tmp_path, dry_run=True, fetch=fetcher, now=1000.0)
+    assert [s.status for s in statuses] == ["skipped"]
+    assert fetcher.calls == []
+    assert not web_source_cache_dir(tmp_path).exists()
+
+    refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    statuses = refresh_web_sources(profile, tmp_path, dry_run=True, fetch=fetcher, now=1000.0)
+    assert [s.status for s in statuses] == ["cached"]
+    assert "1 image(s) cached" in statuses[0].detail
+
+
+def test_refresh_pixabay_image_failure_reported_but_others_downloaded(tmp_path):
+    search_url = PIXABAY_SEARCH_BASE + "?q=landscape"
+    listing_url = PIXABAY_SEARCH_BASE + f"?q=landscape&key={PIXABAY_KEY}"
+    img_a = "https://cdn.pixabay.com/photo/a.jpg"
+    img_b = "https://cdn.pixabay.com/photo/b.jpg"
+    fetcher = _FakeFetcher(
+        **{listing_url: _pixabay_listing([img_a, img_b]), img_a: _png_bytes(), img_b: WebSourceFetchError("boom")}
+    )
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_PIXABAY_TYPE, "url": search_url}, pixabay_api_key=PIXABAY_KEY),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["refreshed"]
+    assert "1 downloaded" in statuses[0].detail
+    assert "1 failed: boom" in statuses[0].detail
+    cache_dir = web_source_cache_dir(tmp_path)
+    assert (cache_dir / (web_source_stem(img_a) + ".png")).is_file()
+    assert not any(p.name.startswith(web_source_stem(img_b)) for p in cache_dir.iterdir())
+
+
+def test_refresh_pixabay_raises_when_cancelled(tmp_path):
+    search_url = PIXABAY_SEARCH_BASE
+    fetcher = _FakeFetcher()
+    with pytest.raises(WebSourceCancelled):
+        refresh_web_sources(
+            _profile_with({"type": WEB_PIXABAY_TYPE, "url": search_url}, pixabay_api_key=PIXABAY_KEY),
             tmp_path,
             fetch=fetcher,
             now=1000.0,

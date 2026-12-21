@@ -55,6 +55,7 @@ from .config import (
     POSTCARD_BACKGROUND_CHOICES,
     Config,
     Profile,
+    _coerce_pixabay_api_key,
     _source_match_key,
     load_config,
     parse_night_time,
@@ -87,14 +88,21 @@ from .service import (
 )
 from .sources import (
     MAX_WEB_SOURCES,
+    PIXABAY_CATEGORIES,
+    PIXABAY_ORDERS,
+    PIXABAY_ORIENTATIONS,
     WEB_FEED_TYPE,
+    WEB_PIXABAY_TYPE,
     WEB_SOURCE_TYPE,
     WEB_WALLHAVEN_TYPE,
     CachedPicture,
     all_web_source_entries,
+    build_pixabay_search_url,
     build_wallhaven_search_url,
     list_cached_pictures,
     normalize_web_proxy,
+    pixabay_search_field_errors,
+    validate_pixabay_url,
     validate_wallhaven_url,
     validate_web_url,
     wallhaven_search_field_errors,
@@ -144,6 +152,8 @@ def _web_source_display_type(kind: str) -> str:
         return "Feed"
     if kind == WEB_WALLHAVEN_TYPE:
         return "Wallhaven"
+    if kind == WEB_PIXABAY_TYPE:
+        return "Pixabay"
     return "Image URL"
 
 
@@ -685,6 +695,7 @@ class SettingsApp(tk.Tk):
         "previous_hotkey_var",
         "redraw_hotkey_var",
         "post_switch_command_var",
+        "pixabay_api_key_var",
         "desktop_var",
         "effect_var",
         "bar_color_var",
@@ -787,6 +798,7 @@ class SettingsApp(tk.Tk):
         self.previous_hotkey_var = tk.StringVar()
         self.redraw_hotkey_var = tk.StringVar()
         self.post_switch_command_var = tk.StringVar()
+        self.pixabay_api_key_var = tk.StringVar()
         self.desktop_var = tk.StringVar()
         self.effect_var = tk.StringVar()
         self.bar_color_var = tk.StringVar()
@@ -1132,7 +1144,7 @@ class SettingsApp(tk.Tk):
 
         web_frame = ttk.LabelFrame(
             self.sources_tab,
-            text="Web picture sources — direct image URLs, RSS/Atom feeds, and Wallhaven searches (http/https), cached in the working folder",
+            text="Web picture sources — direct image URLs, RSS/Atom feeds, Wallhaven and Pixabay searches (http/https), cached in the working folder",
         )
         web_frame.pack(fill=tk.X)
         self._web_sources_display: list[tuple[str, str]] = []
@@ -1190,6 +1202,15 @@ class SettingsApp(tk.Tk):
             command=self._open_cached_pictures,
         )
         self.web_cached_pictures_button.pack(side=tk.LEFT, padx=(2, 0))
+        web_key_row = ttk.Frame(web_frame)
+        web_key_row.pack(fill=tk.X)
+        ttk.Label(web_key_row, text="Pixabay API key:").pack(side=tk.LEFT)
+        self.pixabay_api_key_entry = ttk.Entry(web_key_row, textvariable=self.pixabay_api_key_var, width=1)
+        self.pixabay_api_key_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(2, 0))
+        self.web_add_pixabay_button = ttk.Button(
+            web_key_row, text="Pixabay", command=self._add_pixabay_search
+        )
+        self.web_add_pixabay_button.pack(side=tk.LEFT, padx=(2, 0))
 
         self.layout_scope_label = ttk.Label(
             self.layout_tab,
@@ -2403,6 +2424,7 @@ class SettingsApp(tk.Tk):
             ]
             self._refresh_web_sources_view()
             self.web_url_entry.delete(0, tk.END)
+            self.pixabay_api_key_var.set(profile.pixabay_api_key)
         self._write_monitor_folders({monitor: list(paths) for monitor, paths in profile.monitor_folders.items()})
         self.overlay_title_var.set(profile.overlay_title)
         self.overlay_artist_var.set(profile.overlay_artist)
@@ -2955,6 +2977,10 @@ class SettingsApp(tk.Tk):
                 raise ValueError(
                     "The post-switch command is not valid: enter one command line with balanced quotes."
                 ) from None
+        pixabay_api_key_var = vars(self).get("pixabay_api_key_var")
+        pixabay_api_key = _coerce_pixabay_api_key(
+            str(pixabay_api_key_var.get()) if pixabay_api_key_var is not None else ""
+        )
         postcard_count = max(1, min(100, int(postcard_count_var.get()))) if postcard_count_var is not None else 4
         postcard_size = (
             max(0.0, min(1.0, float(postcard_size_var.get()))) if postcard_size_var is not None else 0.5
@@ -3067,6 +3093,11 @@ class SettingsApp(tk.Tk):
                         invalid_web_urls.append(str(candidate))
                         continue
                     entry_kind = WEB_WALLHAVEN_TYPE
+                elif kind == WEB_PIXABAY_TYPE:
+                    if validate_pixabay_url(url) is None:
+                        invalid_web_urls.append(str(candidate))
+                        continue
+                    entry_kind = WEB_PIXABAY_TYPE
                 elif kind == WEB_FEED_TYPE:
                     entry_kind = WEB_FEED_TYPE
                 else:
@@ -3184,6 +3215,7 @@ class SettingsApp(tk.Tk):
             previous_hotkey=previous_hotkey,
             redraw_hotkey=redraw_hotkey,
             post_switch_command=raw_post_switch_command,
+            pixabay_api_key=pixabay_api_key,
         )
 
     def _save_current(self, show_success: bool = True) -> bool:
@@ -3679,7 +3711,7 @@ class SettingsApp(tk.Tk):
         if len(existing) >= MAX_WEB_SOURCES:
             messagebox.showerror(
                 "Too many web sources",
-                f"A profile can list at most {MAX_WEB_SOURCES} web sources (image URLs, feeds, and Wallhaven searches combined).",
+                f"A profile can list at most {MAX_WEB_SOURCES} web sources (image URLs, feeds, Wallhaven and Pixabay searches combined).",
                 parent=self,
             )
             return
@@ -3783,7 +3815,7 @@ class SettingsApp(tk.Tk):
             messagebox.showerror(
                 "Too many web sources",
                 f"A profile can list at most {MAX_WEB_SOURCES} web sources "
-                "(image URLs, feeds, and Wallhaven searches combined).",
+                "(image URLs, feeds, Wallhaven and Pixabay searches combined).",
                 parent=self,
             )
             return
@@ -3792,6 +3824,142 @@ class SettingsApp(tk.Tk):
         self._refresh_unsaved_indicator()
         self._set_status(
             f"Added Wallhaven search: {url} — choose Save Profile to keep this profile change."
+        )
+
+    def _choose_pixabay_search_fields(self) -> dict[str, str] | None:
+        """Modal dialog to build one Pixabay search; None when cancelled.
+
+        Returns the raw field values (search text, orientation, category,
+        minimum width, order choice); the caller validates them with the
+        shared sources rules.
+        """
+        selected: dict[str, dict[str, str] | None] = {"value": None}
+
+        dialog = tk.Toplevel(self)
+        dialog.title("Add Pixabay search")
+        dialog.transient(self)
+        dialog.resizable(False, False)
+
+        q_var = tk.StringVar()
+        orientation_var = tk.StringVar(value="All")
+        category_var = tk.StringVar(value="Any")
+        min_width_var = tk.StringVar()
+        order_var = tk.StringVar(value="Most popular")
+
+        frame = ttk.Frame(dialog, padding=12)
+        frame.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(
+            frame,
+            text="Pixabay search (free API key from pixabay.com). Every filter is optional; "
+            "leave them all empty for the most popular pictures. The profile's API key is "
+            "used when the listing refreshes, and is never stored in the search URL.",
+        ).pack(anchor="w", pady=(0, 8))
+        ttk.Label(frame, text="Search text (keyword search; empty = any pictures):").pack(anchor="w")
+        q_entry = ttk.Entry(frame, textvariable=q_var, width=42)
+        q_entry.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(frame, text="Orientation:").pack(anchor="w")
+        ttk.Combobox(
+            frame,
+            textvariable=orientation_var,
+            values=["All", "Horizontal", "Vertical"],
+            state="readonly",
+            width=30,
+        ).pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(frame, text="Category:").pack(anchor="w")
+        ttk.Combobox(
+            frame,
+            textvariable=category_var,
+            values=["Any", *PIXABAY_CATEGORIES],
+            state="readonly",
+            width=30,
+        ).pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(frame, text="Minimum width (pixels; empty = no limit):").pack(anchor="w")
+        ttk.Entry(frame, textvariable=min_width_var, width=42).pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(frame, text="Order by:").pack(anchor="w")
+        ttk.Combobox(
+            frame,
+            textvariable=order_var,
+            values=["Most popular", "Latest"],
+            state="readonly",
+            width=30,
+        ).pack(fill=tk.X, pady=(0, 10))
+
+        def ok() -> None:
+            orientation = {
+                "All": "",
+                "Horizontal": "horizontal",
+                "Vertical": "vertical",
+            }.get(orientation_var.get().strip(), "")
+            category_raw = category_var.get().strip()
+            category = "" if category_raw in ("", "Any") else category_raw.lower()
+            order = {
+                "Most popular": "popular",
+                "Latest": "latest",
+            }.get(order_var.get().strip(), "")
+            selected["value"] = {
+                "q": q_var.get(),
+                "orientation": orientation,
+                "category": category,
+                "min_width": min_width_var.get(),
+                "order": order,
+            }
+            dialog.destroy()
+
+        def cancel() -> None:
+            selected["value"] = None
+            dialog.destroy()
+
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill=tk.X)
+        ttk.Button(buttons, text="Cancel", command=cancel).pack(side=tk.RIGHT, padx=(4, 0))
+        ttk.Button(buttons, text="Add", command=ok).pack(side=tk.RIGHT)
+        dialog.protocol("WM_DELETE_WINDOW", cancel)
+        dialog.grab_set()
+        q_entry.focus_set()
+        dialog.bind("<Return>", lambda _event: ok())
+        dialog.bind("<Escape>", lambda _event: cancel())
+        dialog.wait_window()
+        return selected["value"]
+
+    def _add_pixabay_search(self) -> None:
+        if self._any_worker_busy():
+            return
+        if not str(self.pixabay_api_key_var.get()).strip():
+            messagebox.showerror(
+                "Pixabay API key missing",
+                "Store a free Pixabay API key first (this page's Pixabay API key row, or: "
+                "mint-background-switcher web-source pixabay-key KEY).",
+                parent=self,
+            )
+            return
+        params = self._choose_pixabay_search_fields()
+        if params is None:
+            return
+        url = build_pixabay_search_url(**params)
+        if url is None:
+            messagebox.showerror(
+                "Invalid Pixabay search",
+                "\n".join(pixabay_search_field_errors(**params)) or "Invalid search fields.",
+                parent=self,
+            )
+            return
+        existing = [entry_url for _kind, entry_url in self._web_source_entries()]
+        if url in existing:
+            self._set_status(f"That Pixabay search is already listed: {url}")
+            return
+        if len(existing) >= MAX_WEB_SOURCES:
+            messagebox.showerror(
+                "Too many web sources",
+                f"A profile can list at most {MAX_WEB_SOURCES} web sources "
+                "(image URLs, feeds, Wallhaven and Pixabay searches combined).",
+                parent=self,
+            )
+            return
+        self._web_sources_display.append((WEB_PIXABAY_TYPE, url))
+        self._refresh_web_sources_view()
+        self._refresh_unsaved_indicator()
+        self._set_status(
+            f"Added Pixabay search: {url} — choose Save Profile to keep this profile change."
         )
 
     def _remove_selected_web_source(self) -> None:

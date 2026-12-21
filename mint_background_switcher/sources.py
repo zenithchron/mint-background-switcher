@@ -64,6 +64,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only, avoids import cycles
 WEB_SOURCE_TYPE = "url"
 WEB_FEED_TYPE = "feed"
 WEB_WALLHAVEN_TYPE = "wallhaven"
+WEB_PIXABAY_TYPE = "pixabay"
 WEB_SOURCE_DIRNAME = "web_sources"
 MAX_WEB_SOURCES = 20
 MAX_WEB_SOURCE_URL_LENGTH = 2048
@@ -75,6 +76,28 @@ FEED_MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024
 FEED_SIDECAR_SUFFIX = ".images.json"
 DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 USER_AGENT = "MintBackgroundSwitcher/0.2 (+https://github.com/zenithchron/mint-background-switcher)"
+
+# Pixabay image search API (free key required; https://pixabay.com/api/docs/).
+# The API key is never stored in the source URL: it lives on the profile and
+# is appended to the listing request at refresh time.
+PIXABAY_SEARCH_BASE = "https://pixabay.com/api/"
+PIXABAY_MAX_IMAGES = 10
+PIXABAY_MAX_QUERY_LENGTH = 100
+PIXABAY_PER_PAGE = 10
+# Response fields carrying a directly downloadable picture, best first:
+# `imageURL` (full resolution) and `fullHDURL` (1920px) are only returned for
+# activated accounts; `largeImageURL` (1280px) is returned for every key.
+PIXABAY_IMAGE_FIELDS = ("imageURL", "fullHDURL", "largeImageURL")
+# Filter values accepted by the API.
+PIXABAY_ORIENTATIONS = ("all", "horizontal", "vertical")
+PIXABAY_CATEGORIES = (
+    "backgrounds", "fashion", "nature", "science", "education",
+    "feelings", "health", "people", "religion", "places",
+    "animals", "industry", "computer", "food", "sports",
+    "transportation", "travel", "buildings", "business", "music",
+)
+PIXABAY_ORDERS = ("popular", "latest")
+PIXABAY_MAX_MIN_WIDTH = 100_000
 
 # Wallhaven search-listing API (keyless; https://wallhaven.cc/help/api).
 WALLHAVEN_SEARCH_BASE = "https://wallhaven.cc/api/v1/search"
@@ -344,13 +367,155 @@ def extract_wallhaven_image_urls(data: bytes, limit: int = WALLHAVEN_MAX_IMAGES)
     return urls
 
 
+def validate_pixabay_url(raw: Any) -> str | None:
+    """Normalize/validate a stored Pixabay search-listing URL.
+
+    Only the fixed public search endpoint is a valid Pixabay source:
+    ``https://pixabay.com/api/`` (with or without the trailing slash) with any
+    query parameters. Stored URLs must not carry the API key as a ``key``
+    parameter — the key lives on the profile and is appended at fetch time —
+    so a hand-edited entry containing one is dropped, never fetched. Returns
+    the canonical URL (trailing slash preserved, original parameter order)
+    when valid, else None.
+    """
+    url = validate_web_url(raw)
+    if url is None:
+        return None
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https":
+        return None  # the fixed public endpoint is https-only
+    if parts.netloc.lower() != "pixabay.com" or parts.path not in ("/api", "/api/"):
+        return None
+    params = urllib.parse.parse_qsl(parts.query)
+    if any(key == "key" for key, _ in params):
+        return None
+    if params:
+        return f"{PIXABAY_SEARCH_BASE}?{urllib.parse.urlencode(params)}"
+    return PIXABAY_SEARCH_BASE
+
+
+def pixabay_search_field_errors(
+    q: str = "",
+    orientation: str = "",
+    category: str = "",
+    min_width: str = "",
+    order: str = "",
+) -> list[str]:
+    """Human-readable problems with Pixabay search dialog fields.
+
+    Empty list means the fields build a valid search URL. All fields are
+    optional and each is checked independently so every problem is reported
+    at once.
+    """
+    if not all(
+        isinstance(value, str)
+        for value in (q, orientation, category, min_width, order)
+    ):
+        return ["search fields must be text"]
+    errors: list[str] = []
+    query = q.strip()
+    if len(query) > PIXABAY_MAX_QUERY_LENGTH:
+        errors.append(f"Search text is at most {PIXABAY_MAX_QUERY_LENGTH} characters.")
+    if orientation and orientation not in PIXABAY_ORIENTATIONS:
+        errors.append("Unknown orientation choice.")
+    if category and category not in PIXABAY_CATEGORIES:
+        errors.append("Unknown category choice.")
+    width = min_width.strip()
+    if width:
+        try:
+            value = int(width)
+        except ValueError:
+            value = -1
+        if value < 0 or value > PIXABAY_MAX_MIN_WIDTH:
+            errors.append(
+                f"Minimum width must be a whole number of pixels between 0 and "
+                f"{PIXABAY_MAX_MIN_WIDTH} (for example 1920)."
+            )
+    if order and order not in PIXABAY_ORDERS:
+        errors.append("Unknown order choice.")
+    return errors
+
+
+def build_pixabay_search_url(
+    q: str = "",
+    orientation: str = "",
+    category: str = "",
+    min_width: str = "",
+    order: str = "",
+) -> str | None:
+    """Build the canonical Pixabay search-listing URL for the given fields.
+
+    Empty fields are omitted from the query string; ``safesearch=true`` and
+    the listing page size are always sent. Returns None when any field is
+    invalid (see ``pixabay_search_field_errors``).
+    """
+    if pixabay_search_field_errors(q, orientation, category, min_width, order):
+        return None
+    params: dict[str, str] = {}
+    query = q.strip()
+    if query:
+        params["q"] = query
+    if orientation:
+        params["orientation"] = orientation
+    if category:
+        params["category"] = category
+    width = min_width.strip()
+    if width:
+        params["min_width"] = str(int(width))
+    if order:
+        params["order"] = order
+    params["safesearch"] = "true"
+    params["per_page"] = str(PIXABAY_PER_PAGE)
+    url = PIXABAY_SEARCH_BASE + "?" + urllib.parse.urlencode(params)
+    return validate_pixabay_url(url)
+
+
+def extract_pixabay_image_urls(data: bytes, limit: int = PIXABAY_MAX_IMAGES) -> list[str]:
+    """Parse a Pixabay search-listing response and return image URLs.
+
+    For each hit in listing order, takes the best directly downloadable
+    picture URL the hit offers (full resolution for activated accounts,
+    1280px otherwise), de-duplicated and bounded by ``limit``. The page URL
+    and preview-size URLs are never used. Malformed JSON, a non-listing
+    document, and hits without a usable http(s) image URL are all skipped —
+    extraction is fail-open and never raises.
+    """
+    try:
+        document = json.loads(data)
+    except (ValueError, UnicodeDecodeError):
+        return []
+    if not isinstance(document, dict):
+        return []
+    hits = document.get("hits")
+    if not isinstance(hits, list):
+        return []
+    urls: list[str] = []
+    seen: set[str] = set()
+    for hit in hits:
+        if len(urls) >= limit:
+            break
+        if not isinstance(hit, dict):
+            continue
+        for field in PIXABAY_IMAGE_FIELDS:
+            candidate = hit.get(field)
+            if not isinstance(candidate, str):
+                continue
+            url = validate_web_url(candidate)
+            if url is not None and url not in seen:
+                seen.add(url)
+                urls.append(url)
+                break
+    return urls
+
+
 def coerce_web_sources(value: Any) -> list[dict[str, str]]:
     """Normalize a config ``web_sources`` list: validate, de-dupe, bound count.
 
-    Entries keep one of the three provider types: ``url`` (direct image),
-    ``feed`` (RSS/Atom), or ``wallhaven`` (search-listing URL). A wallhaven
-    entry must point at the Wallhaven search endpoint, otherwise it is
-    dropped; any other unrecognized type is read as a direct image URL.
+    Entries keep one of the four provider types: ``url`` (direct image),
+    ``feed`` (RSS/Atom), ``wallhaven`` (search-listing URL), or ``pixabay``
+    (search-listing URL). A wallhaven/pixabay entry must point at its
+    provider's search endpoint, otherwise it is dropped; any other
+    unrecognized type is read as a direct image URL.
     """
     if not isinstance(value, list):
         return []
@@ -368,6 +533,10 @@ def coerce_web_sources(value: Any) -> list[dict[str, str]]:
             if validate_wallhaven_url(url) is None:
                 continue
             kind = WEB_WALLHAVEN_TYPE
+        elif item.get("type") == WEB_PIXABAY_TYPE:
+            if validate_pixabay_url(url) is None:
+                continue
+            kind = WEB_PIXABAY_TYPE
         elif item.get("type") == WEB_FEED_TYPE:
             kind = WEB_FEED_TYPE
         else:
@@ -388,14 +557,14 @@ def web_source_stem(url: str) -> str:
 def web_source_cached_count(cache_dir: Path, entry: dict[str, str]) -> int:
     """Count cache files currently held for one configured web source entry.
 
-    A direct URL counts its own cached image; a feed or Wallhaven search
-    counts the cached pictures its sidecar still lists. Fail-open: a missing
-    or unreadable cache directory reports zero, and callers treat zero as
-    "not cached yet".
+    A direct URL counts its own cached image; a feed or search (Wallhaven or
+    Pixabay) counts the cached pictures its sidecar still lists. Fail-open: a
+    missing or unreadable cache directory reports zero, and callers treat
+    zero as "not cached yet".
     """
     try:
         url = entry["url"]
-        if entry.get("type") in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE):
+        if entry.get("type") in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE):
             stems = _read_feed_sidecar(_feed_sidecar_path(Path(cache_dir), url))
         else:
             stems = {web_source_stem(url)}
@@ -411,7 +580,7 @@ class CachedPicture:
     path: str
     name: str
     source_url: str | None
-    source_type: str  # "url" | "feed" | "wallhaven" | "orphan"
+    source_type: str  # "url" | "feed" | "wallhaven" | "pixabay" | "orphan"
     mtime: float
     size: int
 
@@ -480,7 +649,7 @@ def list_cached_pictures(
             url = entry.get("url")
             if not url:
                 continue
-            if entry.get("type") in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE):
+            if entry.get("type") in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE):
                 kind = entry["type"]
                 try:
                     feed_stems = _read_feed_sidecar(_feed_sidecar_path(cache, url))
@@ -633,7 +802,11 @@ def _describe_error(exc: Exception, url: str) -> str:
     return f"{reason} ({url})"
 
 
-def _fetch_url(url: str, max_bytes: int = WEB_SOURCE_MAX_DOWNLOAD_BYTES, proxy: str = "") -> bytes:
+def _fetch_url(
+    url: str,
+    max_bytes: int = WEB_SOURCE_MAX_DOWNLOAD_BYTES,
+    proxy: str = "",
+) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         if proxy:
@@ -1027,6 +1200,117 @@ def _refresh_wallhaven_entry(
     return WebSourceStatus(search_url, "refreshed", detail=detail)
 
 
+def _pixabay_listing_url(search_url: str, api_key: str) -> str:
+    """The stored search URL plus the profile's API key as a query parameter."""
+    parts = urllib.parse.urlsplit(search_url)
+    params = list(urllib.parse.parse_qsl(parts.query))
+    params.append(("key", api_key))
+    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(params)))
+
+
+def _refresh_pixabay_entry(
+    search_url: str,
+    cache_dir: Path,
+    *,
+    dry_run: bool,
+    force_refresh: bool,
+    current: float,
+    refresh_window: float,
+    cancelled: Callable[[], bool] | None,
+    fetcher: Callable[[str], bytes],
+    feed_fetcher: Callable[[str], bytes] | None = None,
+    api_key: str = "",
+) -> WebSourceStatus:
+    """Resolve one Pixabay search entry to cached images. Never raises.
+
+    The stored URL never carries the API key; the key from the profile is
+    appended as a ``key`` query parameter on the listing request (the 8 MiB
+    listing budget). Without a key nothing is fetched: a previous cached copy
+    is kept as ``stale-kept``, otherwise the entry is ``failed`` with a
+    pointer at the key field. The first ``PIXABAY_MAX_IMAGES`` picture URLs
+    are downloaded and pictures the listing no longer returns are pruned,
+    through the same sidecar scheme as feeds.
+    """
+    sidecar = _feed_sidecar_path(cache_dir, search_url)
+    old_stems = _read_feed_sidecar(sidecar)
+    cached_files = [path for path in (_find_existing(cache_dir, stem) for stem in old_stems) if path is not None]
+    if dry_run:
+        if cached_files:
+            return WebSourceStatus(search_url, "cached", detail=f"{len(cached_files)} image(s) cached")
+        return WebSourceStatus(search_url, "skipped", detail="no cached copy yet; dry runs never download")
+    if old_stems and not force_refresh:
+        sidecar_age = current - sidecar.stat().st_mtime if sidecar.is_file() else None
+        if sidecar_age is not None and sidecar_age < refresh_window and cached_files:
+            return WebSourceStatus(search_url, "cached", detail=f"{len(cached_files)} image(s) cached")
+    if cancelled is not None and cancelled():
+        raise WebSourceCancelled(f"cancelled before refreshing {search_url}")
+    if not api_key.strip():
+        detail = (
+            "no Pixabay API key set; enter your free key "
+            "(pixabay.com) on the Sources page and Save the profile"
+        )
+        if cached_files:
+            newest = max(cached_files, key=lambda path: path.stat().st_mtime)
+            return WebSourceStatus(
+                search_url, "stale-kept", str(newest), detail=f"{detail}; cached copies kept"
+            )
+        return WebSourceStatus(search_url, "failed", detail=detail)
+    if feed_fetcher is None:
+        feed_fetcher = lambda url: _fetch_url(url, FEED_MAX_DOWNLOAD_BYTES)
+    listing_url = _pixabay_listing_url(search_url, api_key.strip())
+    try:
+        listing_bytes = feed_fetcher(listing_url)
+    except Exception as exc:
+        error = str(exc) or _describe_error(exc, search_url)
+        if "HTTP Error 400" in error:
+            error = (
+                "Pixabay rejected the request (HTTP 400); check the API key and "
+                "search fields on the Sources page"
+            )
+        elif listing_url in error:
+            # _fetch_url error text embeds the full request URL, which
+            # carries the profile's API key. The status detail is shown
+            # in CLI output and the Settings refresh dialog, so it must
+            # carry only the stored keyless search URL.
+            error = error.replace(listing_url, search_url)
+        if cached_files:
+            newest = max(cached_files, key=lambda path: path.stat().st_mtime)
+            return WebSourceStatus(search_url, "stale-kept", str(newest), detail=error)
+        return WebSourceStatus(search_url, "failed", detail=error)
+    image_urls = extract_pixabay_image_urls(listing_bytes)
+    if not image_urls:
+        if cached_files:
+            newest = max(cached_files, key=lambda path: path.stat().st_mtime)
+            return WebSourceStatus(
+                search_url, "empty", str(newest), detail="search lists no image URLs; cached copies kept"
+            )
+        return WebSourceStatus(search_url, "empty", detail="search lists no image URLs")
+    new_stems = [web_source_stem(url) for url in image_urls]
+    downloaded = 0
+    failures: list[str] = []
+    for url, stem in zip(image_urls, new_stems):
+        existing = _find_existing(cache_dir, stem)
+        if existing is not None:
+            continue
+        if cancelled is not None and cancelled():
+            raise WebSourceCancelled(f"cancelled before refreshing {url}")
+        data, extension, error = _download(url, fetcher)
+        if error is not None:
+            failures.append(error)
+            continue
+        assert data is not None and extension is not None  # guaranteed by _download
+        _atomic_write(cache_dir, f"{stem}{extension}", data)
+        downloaded += 1
+    for stem in old_stems - set(new_stems):
+        _delete_stem_files(cache_dir, stem)
+    _write_feed_sidecar(cache_dir, search_url, new_stems)
+    kept = len(new_stems) - downloaded - len(failures)
+    detail = f"{len(new_stems)} image(s) listed, {downloaded} downloaded, {kept} kept"
+    if failures:
+        detail += f", {len(failures)} failed: {failures[0]}"
+    return WebSourceStatus(search_url, "refreshed", detail=detail)
+
+
 def refresh_web_sources(
     profile: "Profile",
     working_directory: Path | str,
@@ -1052,6 +1336,7 @@ def refresh_web_sources(
     connection is used.
     """
     entries = profile.web_sources
+    pixabay_key = str(getattr(profile, "pixabay_api_key", "") or "")
     cache_dir = web_source_cache_dir(Path(working_directory))
     if fetch is not None:
         fetcher = fetch
@@ -1067,7 +1352,7 @@ def refresh_web_sources(
     results: list[WebSourceStatus] = []
     for entry in entries:
         url = entry["url"]
-        if entry["type"] in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE):
+        if entry["type"] in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE):
             if entry["type"] == WEB_FEED_TYPE:
                 results.append(
                     _refresh_feed_entry(
@@ -1082,7 +1367,7 @@ def refresh_web_sources(
                         feed_fetcher=feed_fetcher,
                     )
                 )
-            else:
+            elif entry["type"] == WEB_WALLHAVEN_TYPE:
                 results.append(
                     _refresh_wallhaven_entry(
                         url,
@@ -1094,6 +1379,21 @@ def refresh_web_sources(
                         cancelled=cancelled,
                         fetcher=fetcher,
                         feed_fetcher=feed_fetcher,
+                    )
+                )
+            else:  # WEB_PIXABAY_TYPE
+                results.append(
+                    _refresh_pixabay_entry(
+                        url,
+                        cache_dir,
+                        dry_run=dry_run,
+                        force_refresh=force_refresh,
+                        current=current,
+                        refresh_window=refresh_window,
+                        cancelled=cancelled,
+                        fetcher=fetcher,
+                        feed_fetcher=feed_fetcher,
+                        api_key=pixabay_key,
                     )
                 )
             continue
@@ -1132,10 +1432,10 @@ def refresh_web_sources(
 def _prune_web_source_cache(cache_dir: Path, entries: list[dict[str, str]]) -> None:
     """Drop cache files whose sources are no longer configured.
 
-    Feed and Wallhaven-search image files are only pruned through their
-    owning source's sidecar: a removed source loses its sidecar and every
-    image it listed. Unrelated files (other extensions, temp artifacts) are
-    never touched.
+    Feed and search (Wallhaven/Pixabay) image files are only pruned through
+    their owning source's sidecar: a removed source loses its sidecar and
+    every image it listed. Unrelated files (other extensions, temp
+    artifacts) are never touched.
     """
     try:
         all_entries = list(cache_dir.iterdir())
@@ -1145,7 +1445,7 @@ def _prune_web_source_cache(cache_dir: Path, entries: list[dict[str, str]]) -> N
     live_feed_stems = {
         web_source_stem(entry["url"])
         for entry in entries
-        if entry["type"] in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE)
+        if entry["type"] in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE)
     }
     sidecar_paths = [
         path for path in all_entries if path.is_file() and _FEED_SIDECAR_RE.match(path.name)

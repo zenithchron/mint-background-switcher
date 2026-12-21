@@ -4,6 +4,13 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.60] - 2026-12-21
+
+### Added
+
+- **Pixabay search sources** (roadmap "next provider after Wallhaven"; Pexels was considered first but its API terms of use exclude wallpaper apps, while Pixabay's license permits wallpaper use): **Settings → Sources → Web picture sources** gains a **Pixabay** button and a **Pixabay API key** row. The key row stores a free API key from pixabay.com per profile (at most 128 characters, no whitespace); the key is sent as the `key` query parameter of each listing request and is never stored in the search URL, printed by the CLI, or included in the diagnostics report (only "set" / "not set" is reported). The **Pixabay** button opens a dialog with five optional filters — search text (up to 100 characters), orientation (all / horizontal / vertical), category (Pixabay's 19 categories, including `backgrounds`), minimum width in pixels, and order (most popular / latest) — and adds the search to the same per-profile list as a `https://pixabay.com/api/` URL (20-entry cap, shared with image URLs, feeds, and Wallhaven searches). With no key stored the button points at the key row instead of adding a source that could never refresh; a source whose key is later removed keeps its cached copies (`stale-kept`) and reports the missing key for that source only, and a key Pixabay rejects reports the rejection without breaking rotation. Each search caches up to 10 pictures, preferring the highest-resolution URL the key can access (full-size `imageURL` for activated accounts, then `fullHDURL`, then `largeImageURL`, which every free key can use), into `<working folder>/web_sources`, refreshed at most every 24 hours (Pixabay's required cache period) and pruned per search. Rows show Type **Pixabay**, and the Cached Pictures browser labels their pictures `[pixabay] <search URL>`. CLI: `mint-background-switcher web-source add-pixabay [--q QUERY] [--orientation all|horizontal|vertical] [--category NAME] [--min-width PX] [--order popular|latest]` (all filters optional; no arguments is the most-popular-all-pictures search) and `web-source pixabay-key [KEY] [--clear]` to show, set, or clear the profile's key (the key value is never printed).
+- Bumped the package version to `0.2.60`.
+
 ## [0.2.59] - 2026-12-20
 
 ### Changed

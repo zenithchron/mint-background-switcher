@@ -73,11 +73,17 @@ Sources page (per profile):
   and put it back later.
 - Excluded paths (Folder scanning): comma-separated absolute folders or
   files that are never scanned (up to 20 paths).
-- Web picture sources: direct image URLs, RSS/Atom feeds, and Wallhaven
-  searches (up to 20 entries). Wallhaven searches use the keyless public
-  Wallhaven API — no account or API key — with optional search text, a
-  minimum resolution, a color list, and a sort order (Wallhaven button on
-  the Sources page; CLI: web-source add-wallhaven). Pictures are downloaded
+- Web picture sources: direct image URLs, RSS/Atom feeds, Wallhaven and
+  Pixabay searches (up to 20 entries). Wallhaven searches use the keyless
+  public Wallhaven API — no account or API key — with optional search text,
+  a minimum resolution, a color list, and a sort order (Wallhaven button on
+  the Sources page; CLI: web-source add-wallhaven). Pixabay searches use a
+  free API key from pixabay.com, stored per profile in the Pixabay API key
+  row (CLI: web-source pixabay-key KEY); the key is sent with each
+  listing request and is never stored in the search URL. Every Pixabay
+  filter is optional: search text, orientation, category, minimum width,
+  and order (Pixabay button on the Sources page; CLI: web-source
+  add-pixabay). Pictures are downloaded
   into the shared cache, refreshed at most every 24 hours, and then join
   the pool exactly like local folders. Cached Pictures... browses the
   cache; the Storage page can clear it. When a web proxy is set on the

@@ -212,6 +212,7 @@ def _profiles_section() -> dict:
                 "web_sources": web_sources,
                 "conditions": _condition_flags(profile),
                 "post_switch_command": "set" if str(profile.post_switch_command or "").strip() else "not set",
+                "pixabay_api_key": "set" if str(profile.pixabay_api_key or "").strip() else "not set",
             }
         )
     return {"active_profile": cfg.active_profile, "profiles": profiles}
@@ -459,17 +460,24 @@ def render_report(report: dict) -> str:
             web = entry.get("web_sources") or []
             feeds = sum(1 for item in web if item.get("type") == "feed")
             wallhavens = sum(1 for item in web if item.get("type") == "wallhaven")
+            pixabay_searches = sum(1 for item in web if item.get("type") == "pixabay")
             add(
-                f"  Web sources: {len(web)} ({feeds} feed(s), {wallhavens} Wallhaven search(es)), shown masked"
+                f"  Web sources: {len(web)} ({feeds} feed(s), {wallhavens} Wallhaven search(es), "
+                f"{pixabay_searches} Pixabay search(es)), shown masked"
             )
             for item in web:
                 if item.get("type") == "feed":
                     kind = "feed"
                 elif item.get("type") == "wallhaven":
                     kind = "Wallhaven search"
+                elif item.get("type") == "pixabay":
+                    kind = "Pixabay search"
                 else:
                     kind = "image URL"
                 add(f"    - {item.get('masked_url', '?')} ({kind})")
+            add(
+                f"  Pixabay API key: {entry.get('pixabay_api_key', 'not set')} (value never included)"
+            )
             conditions = entry.get("conditions") or []
             add(f"  Conditions: {', '.join(conditions) or 'none'}")
             add(f"  Post-switch command: {entry.get('post_switch_command', 'not set')} (value never included)")

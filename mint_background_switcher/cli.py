@@ -32,6 +32,9 @@ from .overlays import (
 from .paths import application_desktop_file, config_file, state_file, startup_guard_file, startup_log_file
 from .rescue import run_rescue
 from .sources import (
+    PIXABAY_CATEGORIES,
+    PIXABAY_ORDERS,
+    PIXABAY_ORIENTATIONS,
     WALLHAVEN_SORTINGS,
     all_web_source_entries,
     clear_web_source_cache,
@@ -48,6 +51,7 @@ from .service import (
     RestorableBackgroundMismatchError,
     ShuffleNotApplicableError,
     add_excluded_source_paths,
+    add_pixabay_search,
     add_wallhaven_search,
     add_web_source,
     black_screen,
@@ -65,6 +69,7 @@ from .service import (
     resume,
     run_loop,
     save_current_wallpaper,
+    set_pixabay_api_key,
     set_source_disabled,
     set_web_proxy,
     shuffle_monitor_assignments,
@@ -269,7 +274,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     web_source = sub.add_parser(
         "web-source",
-        help="Manage web sources (direct image URLs, RSS/Atom feeds, or Wallhaven searches) for a profile",
+        help="Manage web sources (direct image URLs, RSS/Atom feeds, Wallhaven or Pixabay searches) for a profile",
     )
     web_source_sub = web_source.add_subparsers(dest="web_source_command", required=True)
     ws_add = web_source_sub.add_parser(
@@ -309,6 +314,55 @@ def build_parser() -> argparse.ArgumentParser:
         help="Sort the listing (default: date added)",
     )
     ws_add_wallhaven.add_argument("--profile")
+    ws_add_pixabay = web_source_sub.add_parser(
+        "add-pixabay",
+        help="Add a Pixabay search (free API key via 'pixabay-key KEY'); all filters are optional",
+    )
+    ws_add_pixabay.add_argument(
+        "--q",
+        default="",
+        help="Search text (keyword search, e.g. 'landscape sunset'; at most 100 characters)",
+    )
+    ws_add_pixabay.add_argument(
+        "--orientation",
+        default="",
+        choices=[*PIXABAY_ORIENTATIONS],
+        help="Picture orientation filter (default: any)",
+    )
+    ws_add_pixabay.add_argument(
+        "--category",
+        default="",
+        choices=[*PIXABAY_CATEGORIES],
+        help="Picture category filter (default: any)",
+    )
+    ws_add_pixabay.add_argument(
+        "--min-width",
+        default="",
+        help="Minimum picture width in pixels (0-100000; default: no limit)",
+    )
+    ws_add_pixabay.add_argument(
+        "--order",
+        default="",
+        choices=[*PIXABAY_ORDERS],
+        help="Order the listing (default: most popular)",
+    )
+    ws_add_pixabay.add_argument("--profile")
+    ws_pixabay_key = web_source_sub.add_parser(
+        "pixabay-key",
+        help="Show, set, or clear the profile's free Pixabay API key (the key value is never printed)",
+    )
+    ws_pixabay_key.add_argument(
+        "key",
+        nargs="?",
+        default=None,
+        help="The Pixabay API key to store (omit with --clear to show the current state)",
+    )
+    ws_pixabay_key.add_argument(
+        "--clear",
+        action="store_true",
+        help="Clear the stored Pixabay API key",
+    )
+    ws_pixabay_key.add_argument("--profile")
     ws_remove = web_source_sub.add_parser("remove", help="Remove a web source URL from the profile")
     ws_remove.add_argument("url")
     ws_remove.add_argument("--profile")
@@ -677,6 +731,33 @@ def main(argv: list[str] | None = None) -> int:
                     colors=args.colors,
                     sorting=args.sort,
                 )
+            elif args.web_source_command == "add-pixabay":
+                sources = add_pixabay_search(
+                    args.profile,
+                    q=args.q,
+                    orientation=args.orientation,
+                    category=args.category,
+                    min_width=args.min_width,
+                    order=args.order,
+                )
+            elif args.web_source_command == "pixabay-key":
+                if args.clear and args.key:
+                    raise ValueError("give either a key to store or --clear, not both")
+                if args.clear:
+                    set_pixabay_api_key(args.profile, "")
+                elif args.key:
+                    set_pixabay_api_key(args.profile, args.key)
+                key_set = bool(
+                    load_config(create=False).get_profile(args.profile).pixabay_api_key
+                )
+                print(
+                    json.dumps(
+                        {"profile": profile_name, "pixabay_api_key_set": key_set},
+                        indent=2,
+                        sort_keys=True,
+                    )
+                )
+                return 0
             elif args.web_source_command == "remove":
                 sources = remove_web_source(args.profile, args.url)
             elif args.web_source_command == "list":
