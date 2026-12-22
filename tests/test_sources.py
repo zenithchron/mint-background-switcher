@@ -12,22 +12,29 @@ from mint_background_switcher.sources import (
     MAX_WEB_SOURCES,
     PIXABAY_MAX_IMAGES,
     PIXABAY_SEARCH_BASE,
+    UNSPLASH_MAX_IMAGES,
+    UNSPLASH_SEARCH_BASE,
     WEB_FEED_TYPE,
     WEB_PIXABAY_TYPE,
+    WEB_UNSPLASH_TYPE,
     WEB_WALLHAVEN_TYPE,
     WALLHAVEN_MAX_IMAGES,
     WALLHAVEN_SEARCH_BASE,
     WebSourceCancelled,
     WebSourceFetchError,
     build_pixabay_search_url,
+    build_unsplash_search_url,
     build_wallhaven_search_url,
     coerce_web_sources,
     extract_feed_image_urls,
     extract_pixabay_image_urls,
+    extract_unsplash_image_urls,
     extract_wallhaven_image_urls,
     pixabay_search_field_errors,
     refresh_web_sources,
+    unsplash_search_field_errors,
     validate_pixabay_url,
+    validate_unsplash_url,
     validate_web_url,
     validate_wallhaven_url,
     wallhaven_search_field_errors,
@@ -52,12 +59,13 @@ def _feed_xml(items: list[str]) -> bytes:
     return f"<rss version=\"2.0\"><channel>{body}</channel></rss>".encode()
 
 
-def _profile_with(*entries: dict, pixabay_api_key: str = "") -> Profile:
+def _profile_with(*entries: dict, pixabay_api_key: str = "", unsplash_api_key: str = "") -> Profile:
     return Profile(
         name="P",
         shared_folders=[],
         web_sources=list(entries),
         pixabay_api_key=pixabay_api_key,
+        unsplash_api_key=unsplash_api_key,
     )
 
 
@@ -1390,6 +1398,508 @@ def test_refresh_pixabay_raises_when_cancelled(tmp_path):
     with pytest.raises(WebSourceCancelled):
         refresh_web_sources(
             _profile_with({"type": WEB_PIXABAY_TYPE, "url": search_url}, pixabay_api_key=PIXABAY_KEY),
+            tmp_path,
+            fetch=fetcher,
+            now=1000.0,
+            cancelled=lambda: True,
+        )
+    assert fetcher.calls == []
+
+
+UNSPLASH_KEY = "unsplashkey-0123456789"
+
+
+def _unsplash_listing(urls: list[str]) -> bytes:
+    """Build a minimal Unsplash search-listing JSON document."""
+    results = [{"urls": {"raw": url}} for url in urls]
+    return json.dumps({"total": len(results), "results": results}).encode()
+
+
+def test_validate_unsplash_url_only_accepts_the_search_endpoint():
+    assert validate_unsplash_url(UNSPLASH_SEARCH_BASE) == UNSPLASH_SEARCH_BASE
+    with_query = UNSPLASH_SEARCH_BASE + "?query=landscape&orientation=landscape"
+    assert validate_unsplash_url(with_query) == with_query
+    # http (not https), other hosts, other paths, and garbage are all rejected
+    assert validate_unsplash_url("http://api.unsplash.com/search/photos") is None
+    assert validate_unsplash_url("https://www.unsplash.com/search/photos") is None
+    assert validate_unsplash_url("https://api.unsplash.com/photos") is None
+    assert validate_unsplash_url("https://api.unsplash.com/") is None
+    assert validate_unsplash_url("https://evil.example.com/search/photos") is None
+    assert validate_unsplash_url("not a url") is None
+    assert validate_unsplash_url(None) is None
+    # a stored URL carrying the API key (or any non-MBS parameter) is dropped, never fetched
+    assert validate_unsplash_url(UNSPLASH_SEARCH_BASE + f"?query=x&client_id={UNSPLASH_KEY}") is None
+
+
+def test_unsplash_search_field_errors_all_optional():
+    assert unsplash_search_field_errors() == []
+    assert unsplash_search_field_errors(q="", orientation="", min_width="", order="") == []
+
+
+def test_unsplash_search_field_errors_query_too_long():
+    errors = unsplash_search_field_errors(q="x" * 101)
+    assert len(errors) == 1
+    assert "100" in errors[0]
+    # the boundary value is valid
+    assert unsplash_search_field_errors(q="x" * 100) == []
+
+
+def test_unsplash_search_field_errors_orientation_order():
+    for good in ("landscape", "portrait"):
+        assert unsplash_search_field_errors(orientation=good) == []
+    assert unsplash_search_field_errors(orientation="diagonal")
+    for good in ("relevant", "latest"):
+        assert unsplash_search_field_errors(order=good) == []
+    assert unsplash_search_field_errors(order="oldest")
+    assert unsplash_search_field_errors(orientation="", order="") == []
+
+
+def test_unsplash_search_field_errors_min_width():
+    assert unsplash_search_field_errors(min_width="1920") == []
+    assert unsplash_search_field_errors(min_width="0") == []
+    assert unsplash_search_field_errors(min_width="100000") == []
+    for bad in ("100001", "-1", "19.20", "abc", ""):
+        if bad:
+            assert unsplash_search_field_errors(min_width=bad), bad
+    assert unsplash_search_field_errors(min_width=" 1920 ") == []  # surrounding whitespace is tolerated
+
+
+def test_build_unsplash_search_url_builds_query_from_fields():
+    url = build_unsplash_search_url(
+        q="landscape sunset", orientation="landscape", min_width="1920", order="latest"
+    )
+    assert url == (
+        UNSPLASH_SEARCH_BASE
+        + "?query=landscape+sunset&orientation=landscape&min_width=1920&order_by=latest"
+        + "&per_page=10"
+    )
+    # every produced URL passes the stored-entry validator and never carries a key
+    assert validate_unsplash_url(url) == url
+    assert "client_id" not in url and UNSPLASH_KEY not in url
+
+
+def test_build_unsplash_search_url_invalid_fields_return_none():
+    assert build_unsplash_search_url(q="x" * 101) is None
+    assert build_unsplash_search_url(orientation="diagonal") is None
+    assert build_unsplash_search_url(min_width="100001") is None
+    assert build_unsplash_search_url(order="oldest") is None
+
+
+def test_extract_unsplash_image_urls_prefers_best_available_field():
+    listing = json.dumps(
+        {
+            "results": [
+                {
+                    "urls": {
+                        "raw": "https://images.unsplash.com/photo-a-raw.jpg",
+                        "full": "https://images.unsplash.com/photo-a-full.jpg",
+                        "regular": "https://images.unsplash.com/photo-a-regular.jpg",
+                    }
+                },
+                {
+                    "urls": {
+                        "full": "https://images.unsplash.com/photo-b-full.jpg",
+                        "regular": "https://images.unsplash.com/photo-b-regular.jpg",
+                    }
+                },
+                {"urls": {"regular": "https://images.unsplash.com/photo-c-regular.jpg"}},
+            ]
+        }
+    ).encode()
+    assert extract_unsplash_image_urls(listing) == [
+        "https://images.unsplash.com/photo-a-raw.jpg",
+        "https://images.unsplash.com/photo-b-full.jpg",
+        "https://images.unsplash.com/photo-c-regular.jpg",
+    ]
+
+
+def test_extract_unsplash_image_urls_dedupes_and_bounds_limit():
+    a = "https://images.unsplash.com/photo-a-raw.jpg"
+    b = "https://images.unsplash.com/photo-b-raw.jpg"
+    listing = _unsplash_listing([a, a, b] + [f"https://images.unsplash.com/photo-e{i}-raw.jpg" for i in range(20)])
+    urls = extract_unsplash_image_urls(listing)
+    assert len(urls) == UNSPLASH_MAX_IMAGES
+    assert urls[0] == a
+    assert urls[1] == b
+    assert len(set(urls)) == len(urls)
+
+
+def test_extract_unsplash_image_urls_malformed_or_empty_listing():
+    assert extract_unsplash_image_urls(b"") == []
+    assert extract_unsplash_image_urls(b"{not json") == []
+    assert extract_unsplash_image_urls(b"[1, 2, 3]") == []
+    assert extract_unsplash_image_urls(json.dumps({"total": 0}).encode()) == []
+    assert extract_unsplash_image_urls(json.dumps({"results": "nope"}).encode()) == []
+    assert extract_unsplash_image_urls(json.dumps({"results": [1, "x", None]}).encode()) == []
+    # results without a usable http(s) image URL are skipped
+    listing = json.dumps(
+        {"results": [{"urls": {"raw": "ftp://unsplash.com/x.jpg"}}, {"urls": {"raw": 5}}, {"urls": {"id": "https://unsplash.com/p/1"}}]}
+    ).encode()
+    assert extract_unsplash_image_urls(listing) == []
+
+
+def test_coerce_web_sources_keeps_unsplash_type_and_drops_keyed_url():
+    search = UNSPLASH_SEARCH_BASE + "?query=landscape"
+    entries = coerce_web_sources(
+        [
+            {"type": WEB_UNSPLASH_TYPE, "url": search},
+            # an unsplash-typed entry pointing anywhere else is dropped
+            {"type": WEB_UNSPLASH_TYPE, "url": "https://evil.example.com/search/photos"},
+            # a stored URL carrying the API key is dropped, never fetched
+            {"type": WEB_UNSPLASH_TYPE, "url": UNSPLASH_SEARCH_BASE + f"?query=x&client_id={UNSPLASH_KEY}"},
+            # the same search URL de-dupes against the kept entry (first wins)
+            {"url": search},
+        ]
+    )
+    assert entries == [{"type": WEB_UNSPLASH_TYPE, "url": search}]
+
+
+def test_web_source_cached_count_unsplash_counts_sidecar_listed_pictures(tmp_path):
+    cache_dir = web_source_cache_dir(tmp_path)
+    search_url = UNSPLASH_SEARCH_BASE + "?query=landscape"
+    img_a = "https://images.unsplash.com/photo-a-raw.jpg"
+    img_b = "https://images.unsplash.com/photo-b-raw.jpg"
+    entry = {"type": WEB_UNSPLASH_TYPE, "url": search_url}
+    assert web_source_cached_count(cache_dir, entry) == 0
+    cache_dir.mkdir(parents=True)
+    (cache_dir / feed_stem_sidecar_name(search_url)).write_text(
+        json.dumps([web_source_stem(img_a), web_source_stem(img_b)]), encoding="utf-8"
+    )
+    (cache_dir / (web_source_stem(img_a) + ".png")).write_bytes(_png_bytes())
+    assert web_source_cached_count(cache_dir, entry) == 1
+    (cache_dir / (web_source_stem(img_b) + ".png")).write_bytes(_png_bytes())
+    assert web_source_cached_count(cache_dir, entry) == 2
+
+
+def test_refresh_unsplash_sends_key_as_header_not_in_any_url(tmp_path):
+    search_url = UNSPLASH_SEARCH_BASE + "?query=landscape"
+    img_a = "https://images.unsplash.com/photo-a-raw.jpg"
+    fetcher = _FakeFetcher(**{search_url: _unsplash_listing([img_a]), img_a: _png_bytes()})
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_UNSPLASH_TYPE, "url": search_url}, unsplash_api_key=UNSPLASH_KEY),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["refreshed"]
+    # the listing request is the bare stored search URL: the key travels in
+    # an Authorization header, so no fetched URL may ever carry it
+    assert fetcher.calls == [search_url, img_a]
+    assert all(UNSPLASH_KEY not in url and "client_id" not in url for url in fetcher.calls)
+    cache_dir = web_source_cache_dir(tmp_path)
+    names = sorted(p.name for p in cache_dir.iterdir())
+    assert names == sorted(
+        [
+            web_source_stem(img_a) + ".png",
+            feed_stem_sidecar_name(search_url),
+        ]
+    )
+
+
+def test_refresh_unsplash_min_width_is_client_side_never_in_request_url(tmp_path):
+    """The search API accepts no width parameter: min_width stays in the
+    stored URL, is stripped from the fetched URL, and filters the results."""
+    stored_url = UNSPLASH_SEARCH_BASE + "?query=wide&min_width=1920&per_page=10"
+    request_url = UNSPLASH_SEARCH_BASE + "?query=wide&per_page=10"
+    small = "https://images.unsplash.com/photo-small.jpg"
+    large = "https://images.unsplash.com/photo-large.jpg"
+    unmeasured = "https://images.unsplash.com/photo-unknown-size.jpg"
+    document = json.dumps(
+        {
+            "total": 3,
+            "results": [
+                {"width": 800, "urls": {"raw": small}},
+                {"width": 4000, "urls": {"raw": large}},
+                {"urls": {"raw": unmeasured}},
+            ],
+        }
+    ).encode()
+    fetcher = _FakeFetcher(
+        **{request_url: document, large: _png_bytes(), unmeasured: _png_bytes()}
+    )
+    statuses = refresh_web_sources(
+        _profile_with(
+            {"type": WEB_UNSPLASH_TYPE, "url": stored_url}, unsplash_api_key=UNSPLASH_KEY
+        ),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["refreshed"]
+
+    # the request went to the stored search minus the client-side filter
+    assert fetcher.calls == [request_url, large, unmeasured]
+    assert "min_width" not in request_url
+    assert small not in fetcher.calls
+
+    # the narrow picture was skipped, the wide and unmeasured ones cached
+    cache_dir = web_source_cache_dir(tmp_path)
+    names = {p.name for p in cache_dir.iterdir()}
+    assert web_source_stem(large) + ".png" in names
+    assert web_source_stem(unmeasured) + ".png" in names
+    assert web_source_stem(small) + ".png" not in names
+    assert feed_stem_sidecar_name(stored_url) in names
+    assert UNSPLASH_KEY not in str(statuses)
+
+
+def test_extract_unsplash_image_urls_filters_by_min_width():
+    def listing(results):
+        return json.dumps({"total": len(results), "results": results}).encode()
+
+    document = listing(
+        [
+            {"width": 800, "urls": {"raw": "https://images.unsplash.com/small.jpg"}},
+            {"width": 1920, "urls": {"raw": "https://images.unsplash.com/exact.jpg"}},
+            {"urls": {"raw": "https://images.unsplash.com/unmeasured.jpg"}},
+            {"width": "not-a-number", "urls": {"raw": "https://images.unsplash.com/bad-width.jpg"}},
+        ]
+    )
+    assert extract_unsplash_image_urls(document, min_width=1920) == [
+        "https://images.unsplash.com/exact.jpg",
+        "https://images.unsplash.com/unmeasured.jpg",
+        "https://images.unsplash.com/bad-width.jpg",
+    ]
+    # without the filter every usable URL is returned
+    assert extract_unsplash_image_urls(document) == [
+        "https://images.unsplash.com/small.jpg",
+        "https://images.unsplash.com/exact.jpg",
+        "https://images.unsplash.com/unmeasured.jpg",
+        "https://images.unsplash.com/bad-width.jpg",
+    ]
+
+
+def test_validate_unsplash_url_rejects_legacy_order_parameter():
+    # the API parameter is order_by; a hand-edited legacy 'order=' entry is
+    # not a search MBS can refresh, so it is dropped
+    assert validate_unsplash_url(UNSPLASH_SEARCH_BASE + "?order=latest&per_page=10") is None
+    assert validate_unsplash_url(UNSPLASH_SEARCH_BASE + "?order_by=latest&per_page=10") == (
+        UNSPLASH_SEARCH_BASE + "?order_by=latest&per_page=10"
+    )
+
+
+def test_refresh_unsplash_within_window_is_cached_without_fetching(tmp_path):
+    search_url = UNSPLASH_SEARCH_BASE
+    img_a = "https://images.unsplash.com/photo-a-raw.jpg"
+    fetcher = _FakeFetcher(**{search_url: _unsplash_listing([img_a]), img_a: _png_bytes()})
+    profile = _profile_with({"type": WEB_UNSPLASH_TYPE, "url": search_url}, unsplash_api_key=UNSPLASH_KEY)
+    refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    assert fetcher.calls == [search_url, img_a]
+
+    statuses = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0 + 3600.0)
+    assert [s.status for s in statuses] == ["cached"]
+    assert "1 image(s) cached" in statuses[0].detail
+    assert fetcher.calls == [search_url, img_a]  # no re-fetch inside the window
+
+
+def test_refresh_unsplash_missing_key_fails_without_fetching(tmp_path):
+    search_url = UNSPLASH_SEARCH_BASE + "?query=landscape"
+    fetcher = _FakeFetcher()
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_UNSPLASH_TYPE, "url": search_url}), tmp_path, fetch=fetcher, now=1000.0
+    )
+    assert [s.status for s in statuses] == ["failed"]
+    assert "no Unsplash API key set" in statuses[0].detail
+    assert fetcher.calls == []
+    assert not web_source_cache_dir(tmp_path).exists()
+
+
+def test_refresh_unsplash_key_removed_keeps_stale_images(tmp_path):
+    search_url = UNSPLASH_SEARCH_BASE + "?query=landscape"
+    img_a = "https://images.unsplash.com/photo-a-raw.jpg"
+    fetcher = _FakeFetcher(**{search_url: _unsplash_listing([img_a]), img_a: _png_bytes()})
+    with_key = _profile_with({"type": WEB_UNSPLASH_TYPE, "url": search_url}, unsplash_api_key=UNSPLASH_KEY)
+    first = refresh_web_sources(with_key, tmp_path, fetch=fetcher, now=1000.0)
+    assert first[0].status == "refreshed"
+    cache_dir = web_source_cache_dir(tmp_path)
+    assert (cache_dir / (web_source_stem(img_a) + ".png")).is_file()
+
+    # the profile lost its key: cached copies survive, nothing is fetched
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_UNSPLASH_TYPE, "url": search_url}),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0 + 90_000.0,
+        force_refresh=True,
+    )
+    assert [s.status for s in statuses] == ["stale-kept"]
+    assert "no Unsplash API key set" in statuses[0].detail
+    assert "cached copies kept" in statuses[0].detail
+    assert (cache_dir / (web_source_stem(img_a) + ".png")).is_file()
+
+
+def test_refresh_unsplash_rejected_key_reports_rejection(tmp_path):
+    search_url = UNSPLASH_SEARCH_BASE + "?query=landscape"
+    fetcher = _FakeFetcher(**{search_url: WebSourceFetchError("HTTP Error 401: Unauthorized")})
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_UNSPLASH_TYPE, "url": search_url}, unsplash_api_key=UNSPLASH_KEY),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["failed"]
+    assert "Unsplash rejected the API key (HTTP 401)" in statuses[0].detail
+
+
+def test_refresh_unsplash_rate_limited_reports_retry(tmp_path):
+    search_url = UNSPLASH_SEARCH_BASE + "?query=landscape"
+    fetcher = _FakeFetcher(**{search_url: WebSourceFetchError("HTTP Error 429: Too Many Requests")})
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_UNSPLASH_TYPE, "url": search_url}, unsplash_api_key=UNSPLASH_KEY),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["failed"]
+    assert "Unsplash rate limit reached (HTTP 429)" in statuses[0].detail
+
+
+def test_refresh_unsplash_rejected_search_reports_rejection(tmp_path):
+    search_url = UNSPLASH_SEARCH_BASE + "?query=landscape"
+    fetcher = _FakeFetcher(**{search_url: WebSourceFetchError("HTTP Error 400: Bad Request")})
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_UNSPLASH_TYPE, "url": search_url}, unsplash_api_key=UNSPLASH_KEY),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["failed"]
+    assert "Unsplash rejected the search (HTTP 400)" in statuses[0].detail
+
+
+def test_refresh_unsplash_fetch_failure_detail_never_contains_the_api_key(tmp_path):
+    # The real _fetch_url wraps every failure as
+    # WebSourceFetchError(f"{reason} ({full request URL})"). For Unsplash the
+    # request URL is the bare stored search URL (the key travels in a header),
+    # so the status detail can only contain the key if something regresses.
+    search_url = UNSPLASH_SEARCH_BASE + "?query=landscape"
+    fetcher = _FakeFetcher(
+        **{
+            search_url: WebSourceFetchError(
+                f"<urlopen error [Errno -3] Temporary failure in name resolution> ({search_url})"
+            )
+        }
+    )
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_UNSPLASH_TYPE, "url": search_url}, unsplash_api_key=UNSPLASH_KEY),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["failed"]
+    assert UNSPLASH_KEY not in statuses[0].detail
+    assert "client_id" not in statuses[0].detail
+    assert "Client-ID" not in statuses[0].detail
+    assert search_url in statuses[0].detail
+    assert "Temporary failure in name resolution" in statuses[0].detail
+
+
+def test_refresh_unsplash_prunes_images_dropped_from_search(tmp_path):
+    search_url = UNSPLASH_SEARCH_BASE + "?query=landscape"
+    img_a = "https://images.unsplash.com/photo-a-raw.jpg"
+    img_b = "https://images.unsplash.com/photo-b-raw.jpg"
+    fetcher = _FakeFetcher(
+        **{search_url: _unsplash_listing([img_a, img_b]), img_a: _png_bytes(), img_b: _png_bytes()}
+    )
+    profile = _profile_with({"type": WEB_UNSPLASH_TYPE, "url": search_url}, unsplash_api_key=UNSPLASH_KEY)
+    refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    cache_dir = web_source_cache_dir(tmp_path)
+    assert (cache_dir / (web_source_stem(img_b) + ".png")).is_file()
+
+    # the search now only lists img_a; img_b's cache file is pruned
+    fetcher.by_url[search_url] = _unsplash_listing([img_a])
+    statuses = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0 + 90_000.0, force_refresh=True)
+    assert [s.status for s in statuses] == ["refreshed"]
+    assert not (cache_dir / (web_source_stem(img_b) + ".png")).is_file()
+    assert (cache_dir / (web_source_stem(img_a) + ".png")).is_file()
+
+
+def test_refresh_unsplash_removed_from_profile_prunes_sidecar_and_images(tmp_path):
+    search_url = UNSPLASH_SEARCH_BASE + "?query=landscape"
+    img_a = "https://images.unsplash.com/photo-a-raw.jpg"
+    fetcher = _FakeFetcher(**{search_url: _unsplash_listing([img_a]), img_a: _png_bytes()})
+    profile = _profile_with({"type": WEB_UNSPLASH_TYPE, "url": search_url}, unsplash_api_key=UNSPLASH_KEY)
+    refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    cache_dir = web_source_cache_dir(tmp_path)
+    assert (cache_dir / feed_stem_sidecar_name(search_url)).is_file()
+
+    # profile no longer lists the search: a subsequent refresh prunes its files
+    statuses = refresh_web_sources(_profile_with(unsplash_api_key=UNSPLASH_KEY), tmp_path, fetch=fetcher, now=1000.0)
+    assert statuses == []
+    assert not (cache_dir / feed_stem_sidecar_name(search_url)).is_file()
+    assert not (cache_dir / (web_source_stem(img_a) + ".png")).is_file()
+
+
+def test_refresh_unsplash_offline_keeps_stale_images(tmp_path):
+    search_url = UNSPLASH_SEARCH_BASE + "?query=landscape"
+    img_a = "https://images.unsplash.com/photo-a-raw.jpg"
+    fetcher = _FakeFetcher(**{search_url: _unsplash_listing([img_a]), img_a: _png_bytes()})
+    profile = _profile_with({"type": WEB_UNSPLASH_TYPE, "url": search_url}, unsplash_api_key=UNSPLASH_KEY)
+    first = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    assert first[0].status == "refreshed"
+
+    fetcher.by_url[search_url] = WebSourceFetchError("connection timed out")
+    statuses = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0 + 90_000.0, force_refresh=True)
+    assert [s.status for s in statuses] == ["stale-kept"]
+    assert "connection timed out" in statuses[0].detail
+    assert (web_source_cache_dir(tmp_path) / (web_source_stem(img_a) + ".png")).is_file()
+
+
+def test_refresh_unsplash_empty_listing_reports_empty(tmp_path):
+    search_url = UNSPLASH_SEARCH_BASE + "?query=nothing-found-here"
+    fetcher = _FakeFetcher(**{search_url: _unsplash_listing([])})
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_UNSPLASH_TYPE, "url": search_url}, unsplash_api_key=UNSPLASH_KEY),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["empty"]
+    assert "no image URLs" in statuses[0].detail
+
+
+def test_refresh_unsplash_dry_run_never_fetches(tmp_path):
+    search_url = UNSPLASH_SEARCH_BASE + "?query=landscape"
+    img_a = "https://images.unsplash.com/photo-a-raw.jpg"
+    fetcher = _FakeFetcher(**{search_url: _unsplash_listing([img_a]), img_a: _png_bytes()})
+    profile = _profile_with({"type": WEB_UNSPLASH_TYPE, "url": search_url}, unsplash_api_key=UNSPLASH_KEY)
+    statuses = refresh_web_sources(profile, tmp_path, dry_run=True, fetch=fetcher, now=1000.0)
+    assert [s.status for s in statuses] == ["skipped"]
+    assert fetcher.calls == []
+    assert not web_source_cache_dir(tmp_path).exists()
+
+    refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    statuses = refresh_web_sources(profile, tmp_path, dry_run=True, fetch=fetcher, now=1000.0)
+    assert [s.status for s in statuses] == ["cached"]
+    assert "1 image(s) cached" in statuses[0].detail
+
+
+def test_refresh_unsplash_image_failure_reported_but_others_downloaded(tmp_path):
+    search_url = UNSPLASH_SEARCH_BASE + "?query=landscape"
+    img_a = "https://images.unsplash.com/photo-a-raw.jpg"
+    img_b = "https://images.unsplash.com/photo-b-raw.jpg"
+    fetcher = _FakeFetcher(
+        **{search_url: _unsplash_listing([img_a, img_b]), img_a: _png_bytes(), img_b: WebSourceFetchError("boom")}
+    )
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_UNSPLASH_TYPE, "url": search_url}, unsplash_api_key=UNSPLASH_KEY),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["refreshed"]
+    assert "1 downloaded" in statuses[0].detail
+    assert "1 failed: boom" in statuses[0].detail
+    cache_dir = web_source_cache_dir(tmp_path)
+    assert (cache_dir / (web_source_stem(img_a) + ".png")).is_file()
+    assert not any(p.name.startswith(web_source_stem(img_b)) for p in cache_dir.iterdir())
+
+
+def test_refresh_unsplash_raises_when_cancelled(tmp_path):
+    search_url = UNSPLASH_SEARCH_BASE
+    fetcher = _FakeFetcher()
+    with pytest.raises(WebSourceCancelled):
+        refresh_web_sources(
+            _profile_with({"type": WEB_UNSPLASH_TYPE, "url": search_url}, unsplash_api_key=UNSPLASH_KEY),
             tmp_path,
             fetch=fetcher,
             now=1000.0,

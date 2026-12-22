@@ -1,14 +1,15 @@
 """Web picture sources: the extension point for non-folder picture sources.
 
-Three providers are shipped: direct image URLs, RSS/Atom picture feeds, and
-Wallhaven searches. Each profile can list up to ``MAX_WEB_SOURCES``
-``http(s)`` entries, where an entry either points at one image file
-(``type == "url"``), at an RSS/Atom feed whose items carry pictures
-(``type == "feed"``), or at a Wallhaven search-listing API URL carrying the
-search parameters in its query string (``type == "wallhaven"``). On every
-switch the sources are resolved to cached copies under the working
-directory's ``web_sources`` folder, and the cached files join the rotation
-pool exactly like a local folder.
+Five provider types are shipped: direct image URLs, RSS/Atom picture feeds,
+Wallhaven searches, Pixabay searches, and Unsplash searches. Each profile can
+list up to ``MAX_WEB_SOURCES`` ``http(s)`` entries, where an entry either
+points at one image file (``type == "url"``), at an RSS/Atom feed whose items
+carry pictures (``type == "feed"``), at a Wallhaven search-listing API URL
+(``type == "wallhaven"``), at a Pixabay search-listing API URL (``type ==
+"pixabay"``), or at an Unsplash search-listing API URL (``type ==
+"unsplash"``). On every switch the sources are resolved to cached copies
+under the working directory's ``web_sources`` folder, and the cached files
+join the rotation pool exactly like a local folder.
 
 Design notes:
 
@@ -28,6 +29,13 @@ Design notes:
   the first ``WALLHAVEN_MAX_IMAGES`` entries. The listing is fetched from
   the keyless public API (no account, no API key) and never requests
   anything beyond the default SFW purity.
+* Pixabay and Unsplash searches are the same scheme with a per-profile free
+  API key. The key is never stored in the source URL: Pixabay receives it as
+  a ``key`` query parameter appended to the listing request, Unsplash as an
+  ``Authorization: Client-ID <key>`` request header, so the key can never
+  appear in a stored entry, a log line, or a status detail. Both APIs'
+  default content filter (safe for work) is used; nothing beyond it is ever
+  requested.
 * Dry runs never touch the network or the cache.
 * Cache files are named ``<sha256(url) prefix>.<ext>``. Files for URLs that
   are no longer configured are pruned so removed sources stop rotating.
@@ -65,6 +73,7 @@ WEB_SOURCE_TYPE = "url"
 WEB_FEED_TYPE = "feed"
 WEB_WALLHAVEN_TYPE = "wallhaven"
 WEB_PIXABAY_TYPE = "pixabay"
+WEB_UNSPLASH_TYPE = "unsplash"
 WEB_SOURCE_DIRNAME = "web_sources"
 MAX_WEB_SOURCES = 20
 MAX_WEB_SOURCE_URL_LENGTH = 2048
@@ -116,6 +125,31 @@ WALLHAVEN_COLORS = frozenset(
         "999999", "cccccc", "ffffff", "424153",
     }
 )
+
+# Unsplash image search API (free key required;
+# https://unsplash.com/documentation#search-photos).
+# The API key is never stored in the source URL: it lives on the profile and
+# is sent as an ``Authorization: Client-ID <key>`` header on the listing
+# request at refresh time.
+UNSPLASH_SEARCH_BASE = "https://api.unsplash.com/search/photos"
+UNSPLASH_MAX_IMAGES = 10
+UNSPLASH_MAX_QUERY_LENGTH = 100
+UNSPLASH_PER_PAGE = 10
+# Response fields carrying a directly downloadable picture, best first:
+# `raw` (full size, always returned), then `full` (maximum available size)
+# and `regular` (1080px wide). The smaller fields are never used: wallpaper
+# pictures are scaled to the display anyway.
+UNSPLASH_IMAGE_FIELDS = ("raw", "full", "regular")
+# Filter values accepted by the API.
+UNSPLASH_ORIENTATIONS = ("landscape", "portrait")
+UNSPLASH_ORDERS = ("relevant", "latest")
+UNSPLASH_MAX_MIN_WIDTH = 100_000
+# The only query parameters a stored Unsplash search URL may carry — the
+# parameters MBS itself builds. A hand-edited entry with anything else (in
+# particular any key-like parameter) is dropped, never fetched. `min_width`
+# is a client-side result filter (the search API has no width parameter);
+# it is stripped before the listing request and applied to the results.
+_UNSPLASH_QUERY_PARAMS = frozenset({"query", "orientation", "order_by", "min_width", "per_page"})
 
 # Mirrors images.SUPPORTED_EXTENSIONS (importing images here would cycle
 # through config).
@@ -508,14 +542,184 @@ def extract_pixabay_image_urls(data: bytes, limit: int = PIXABAY_MAX_IMAGES) -> 
     return urls
 
 
+def validate_unsplash_url(raw: Any) -> str | None:
+    """Normalize/validate a stored Unsplash search-listing URL.
+
+    Only the fixed public search endpoint is a valid Unsplash source:
+    ``https://api.unsplash.com/search/photos`` carrying only the parameters
+    MBS builds (query, orientation, order_by, min_width, per_page). The API key
+    is never a query parameter — it travels in an authorization header — so
+    a hand-edited entry carrying anything else is dropped, never fetched.
+    Returns the canonical URL (original parameter order) when valid, else
+    None.
+    """
+    url = validate_web_url(raw)
+    if url is None:
+        return None
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https":
+        return None  # the fixed public endpoint is https-only
+    if parts.netloc.lower() != "api.unsplash.com" or parts.path != "/search/photos":
+        return None
+    params = urllib.parse.parse_qsl(parts.query)
+    if any(key not in _UNSPLASH_QUERY_PARAMS for key, _ in params):
+        return None
+    if params:
+        return f"{UNSPLASH_SEARCH_BASE}?{urllib.parse.urlencode(params)}"
+    return UNSPLASH_SEARCH_BASE
+
+
+def unsplash_search_field_errors(
+    q: str = "",
+    orientation: str = "",
+    min_width: str = "",
+    order: str = "",
+) -> list[str]:
+    """Human-readable problems with Unsplash search dialog fields.
+
+    Empty list means the fields build a valid search URL. All fields are
+    optional and each is checked independently so every problem is reported
+    at once.
+    """
+    if not all(isinstance(value, str) for value in (q, orientation, min_width, order)):
+        return ["search fields must be text"]
+    errors: list[str] = []
+    query = q.strip()
+    if len(query) > UNSPLASH_MAX_QUERY_LENGTH:
+        errors.append(f"Search text is at most {UNSPLASH_MAX_QUERY_LENGTH} characters.")
+    if orientation and orientation not in UNSPLASH_ORIENTATIONS:
+        errors.append("Unknown orientation choice.")
+    width = min_width.strip()
+    if width:
+        try:
+            value = int(width)
+        except ValueError:
+            value = -1
+        if value < 0 or value > UNSPLASH_MAX_MIN_WIDTH:
+            errors.append(
+                f"Minimum width must be a whole number of pixels between 0 and "
+                f"{UNSPLASH_MAX_MIN_WIDTH} (for example 1920)."
+            )
+    if order and order not in UNSPLASH_ORDERS:
+        errors.append("Unknown order choice.")
+    return errors
+
+
+def build_unsplash_search_url(
+    q: str = "",
+    orientation: str = "",
+    min_width: str = "",
+    order: str = "",
+) -> str | None:
+    """Build the canonical Unsplash search-listing URL for the given fields.
+
+    Empty fields are omitted from the query string; the listing page size is
+    always sent. An all-empty search is the bare listing URL (the API then
+    returns its default: the most relevant pictures). Returns None when any
+    field is invalid (see ``unsplash_search_field_errors``). The URL never
+    carries the API key. The ``order`` field is stored as the API's
+    ``order_by`` parameter, and ``min_width`` is kept in the stored URL as
+    part of the search definition — it is a client-side filter, stripped
+    before the listing request and applied to the results (the search API
+    accepts no width parameter).
+    """
+    if unsplash_search_field_errors(q, orientation, min_width, order):
+        return None
+    params: dict[str, str] = {}
+    query = q.strip()
+    if query:
+        params["query"] = query
+    if orientation:
+        params["orientation"] = orientation
+    width = min_width.strip()
+    if width:
+        params["min_width"] = str(int(width))
+    if order:
+        params["order_by"] = order
+    params["per_page"] = str(UNSPLASH_PER_PAGE)
+    url = UNSPLASH_SEARCH_BASE + "?" + urllib.parse.urlencode(params)
+    return validate_unsplash_url(url)
+
+
+def extract_unsplash_image_urls(
+    data: bytes, limit: int = UNSPLASH_MAX_IMAGES, min_width: int = 0
+) -> list[str]:
+    """Parse an Unsplash search-listing response and return image URLs.
+
+    For each result in listing order, takes the largest usable picture URL
+    the result offers (``raw`` full size, then ``full``, then ``regular``),
+    de-duplicated and bounded by ``limit``. With ``min_width`` set, results
+    that report a width (``width`` field) below it are skipped; a result
+    without a usable width is kept (fail-open). Malformed JSON, a non-listing
+    document, and results without a usable http(s) image URL are all skipped
+    — extraction is fail-open and never raises.
+    """
+    try:
+        document = json.loads(data)
+    except (ValueError, UnicodeDecodeError):
+        return []
+    if not isinstance(document, dict):
+        return []
+    results = document.get("results")
+    if not isinstance(results, list):
+        return []
+    urls: list[str] = []
+    seen: set[str] = set()
+    for result in results:
+        if len(urls) >= limit:
+            break
+        if not isinstance(result, dict):
+            continue
+        if min_width:
+            reported_width = result.get("width")
+            if isinstance(reported_width, int) and not isinstance(
+                reported_width, bool
+            ):
+                if reported_width < min_width:
+                    continue
+        sizes = result.get("urls")
+        if not isinstance(sizes, dict):
+            continue
+        for field in UNSPLASH_IMAGE_FIELDS:
+            candidate = sizes.get(field)
+            if not isinstance(candidate, str):
+                continue
+            url = validate_web_url(candidate)
+            if url is not None and url not in seen:
+                seen.add(url)
+                urls.append(url)
+                break
+    return urls
+
+
+def _unsplash_listing_fetcher(api_key: str, proxy: str = "") -> Callable[[str], bytes]:
+    """A listing fetcher that sends the profile's key as a Client-ID header.
+
+    Unsplash receives the API key as an ``Authorization: Client-ID <key>``
+    request header rather than a query parameter, so the key never appears
+    in any URL (and therefore never in a stored entry, a log line, or a
+    status detail).
+    """
+    def fetcher(url: str) -> bytes:
+        return _fetch_url(
+            url,
+            FEED_MAX_DOWNLOAD_BYTES,
+            proxy=proxy,
+            extra_headers={"Authorization": f"Client-ID {api_key}"},
+        )
+
+    return fetcher
+
+
 def coerce_web_sources(value: Any) -> list[dict[str, str]]:
     """Normalize a config ``web_sources`` list: validate, de-dupe, bound count.
 
-    Entries keep one of the four provider types: ``url`` (direct image),
-    ``feed`` (RSS/Atom), ``wallhaven`` (search-listing URL), or ``pixabay``
-    (search-listing URL). A wallhaven/pixabay entry must point at its
-    provider's search endpoint, otherwise it is dropped; any other
-    unrecognized type is read as a direct image URL.
+    Entries keep one of the five provider types: ``url`` (direct image),
+    ``feed`` (RSS/Atom), ``wallhaven`` (search-listing URL), ``pixabay``
+    (search-listing URL), or ``unsplash`` (search-listing URL). A
+    wallhaven/pixabay/unsplash entry must point at its provider's search
+    endpoint, otherwise it is dropped; any other unrecognized type is read
+    as a direct image URL.
     """
     if not isinstance(value, list):
         return []
@@ -537,6 +741,10 @@ def coerce_web_sources(value: Any) -> list[dict[str, str]]:
             if validate_pixabay_url(url) is None:
                 continue
             kind = WEB_PIXABAY_TYPE
+        elif item.get("type") == WEB_UNSPLASH_TYPE:
+            if validate_unsplash_url(url) is None:
+                continue
+            kind = WEB_UNSPLASH_TYPE
         elif item.get("type") == WEB_FEED_TYPE:
             kind = WEB_FEED_TYPE
         else:
@@ -557,14 +765,14 @@ def web_source_stem(url: str) -> str:
 def web_source_cached_count(cache_dir: Path, entry: dict[str, str]) -> int:
     """Count cache files currently held for one configured web source entry.
 
-    A direct URL counts its own cached image; a feed or search (Wallhaven or
-    Pixabay) counts the cached pictures its sidecar still lists. Fail-open: a
-    missing or unreadable cache directory reports zero, and callers treat
-    zero as "not cached yet".
+    A direct URL counts its own cached image; a feed or search (Wallhaven,
+    Pixabay, or Unsplash) counts the cached pictures its sidecar still lists.
+    Fail-open: a missing or unreadable cache directory reports zero, and
+    callers treat zero as "not cached yet".
     """
     try:
         url = entry["url"]
-        if entry.get("type") in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE):
+        if entry.get("type") in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE, WEB_UNSPLASH_TYPE):
             stems = _read_feed_sidecar(_feed_sidecar_path(Path(cache_dir), url))
         else:
             stems = {web_source_stem(url)}
@@ -580,7 +788,7 @@ class CachedPicture:
     path: str
     name: str
     source_url: str | None
-    source_type: str  # "url" | "feed" | "wallhaven" | "pixabay" | "orphan"
+    source_type: str  # "url" | "feed" | "wallhaven" | "pixabay" | "unsplash" | "orphan"
     mtime: float
     size: int
 
@@ -649,7 +857,7 @@ def list_cached_pictures(
             url = entry.get("url")
             if not url:
                 continue
-            if entry.get("type") in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE):
+            if entry.get("type") in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE, WEB_UNSPLASH_TYPE):
                 kind = entry["type"]
                 try:
                     feed_stems = _read_feed_sidecar(_feed_sidecar_path(cache, url))
@@ -806,8 +1014,12 @@ def _fetch_url(
     url: str,
     max_bytes: int = WEB_SOURCE_MAX_DOWNLOAD_BYTES,
     proxy: str = "",
+    extra_headers: dict[str, str] | None = None,
 ) -> bytes:
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    headers = {"User-Agent": USER_AGENT}
+    if extra_headers:
+        headers.update(extra_headers)
+    request = urllib.request.Request(url, headers=headers)
     try:
         if proxy:
             opener = urllib.request.build_opener(
@@ -1311,6 +1523,142 @@ def _refresh_pixabay_entry(
     return WebSourceStatus(search_url, "refreshed", detail=detail)
 
 
+def _unsplash_listing_request_url(search_url: str) -> str:
+    """The URL actually fetched for one stored Unsplash search.
+
+    The stored URL keeps the client-side ``min_width`` filter as part of the
+    search's identity, but the search API accepts no width parameter — strip
+    it before the request and keep every other parameter.
+    """
+    parts = urllib.parse.urlsplit(search_url)
+    kept = [
+        (key, value)
+        for key, value in urllib.parse.parse_qsl(parts.query)
+        if key != "min_width"
+    ]
+    query = urllib.parse.urlencode(kept)
+    return f"{parts.scheme}://{parts.netloc}{parts.path}" + (f"?{query}" if query else "")
+
+
+def _refresh_unsplash_entry(
+    search_url: str,
+    cache_dir: Path,
+    *,
+    dry_run: bool,
+    force_refresh: bool,
+    current: float,
+    refresh_window: float,
+    cancelled: Callable[[], bool] | None,
+    fetcher: Callable[[str], bytes],
+    feed_fetcher: Callable[[str], bytes] | None = None,
+    api_key: str = "",
+) -> WebSourceStatus:
+    """Resolve one Unsplash search entry to cached images. Never raises.
+
+    The stored URL never carries the API key; the key from the profile is
+    sent as an ``Authorization: Client-ID *** header on the listing
+    request (the 8 MiB listing budget). Without a key nothing is fetched:
+    a previous cached copy is kept as ``stale-kept``, otherwise the entry is
+    ``failed`` with a pointer at the key field. The stored URL's
+    ``min_width`` parameter is a client-side filter — stripped before the
+    listing request and applied to the results, since the search API accepts
+    no width parameter. The first
+    ``UNSPLASH_MAX_IMAGES`` picture URLs are downloaded and pictures the
+    listing no longer returns are pruned, through the same sidecar scheme as
+    feeds. Because the key travels in a header rather than the URL, no
+    status detail can ever contain it.
+    """
+    listing_params = urllib.parse.parse_qsl(urllib.parse.urlsplit(search_url).query)
+    min_width = 0
+    for key, value in listing_params:
+        if key == "min_width":
+            try:
+                min_width = max(0, int(value))
+            except ValueError:
+                min_width = 0
+    sidecar = _feed_sidecar_path(cache_dir, search_url)
+    old_stems = _read_feed_sidecar(sidecar)
+    cached_files = [path for path in (_find_existing(cache_dir, stem) for stem in old_stems) if path is not None]
+    if dry_run:
+        if cached_files:
+            return WebSourceStatus(search_url, "cached", detail=f"{len(cached_files)} image(s) cached")
+        return WebSourceStatus(search_url, "skipped", detail="no cached copy yet; dry runs never download")
+    if old_stems and not force_refresh:
+        sidecar_age = current - sidecar.stat().st_mtime if sidecar.is_file() else None
+        if sidecar_age is not None and sidecar_age < refresh_window and cached_files:
+            return WebSourceStatus(search_url, "cached", detail=f"{len(cached_files)} image(s) cached")
+    if cancelled is not None and cancelled():
+        raise WebSourceCancelled(f"cancelled before refreshing {search_url}")
+    if not api_key.strip():
+        detail = (
+            "no Unsplash API key set; enter your free key "
+            "(unsplash.com) on the Sources page and Save the profile"
+        )
+        if cached_files:
+            newest = max(cached_files, key=lambda path: path.stat().st_mtime)
+            return WebSourceStatus(
+                search_url, "stale-kept", str(newest), detail=f"{detail}; cached copies kept"
+            )
+        return WebSourceStatus(search_url, "failed", detail=detail)
+    if feed_fetcher is None:
+        feed_fetcher = _unsplash_listing_fetcher(api_key.strip())
+    try:
+        listing_bytes = feed_fetcher(_unsplash_listing_request_url(search_url))
+    except Exception as exc:
+        error = str(exc) or _describe_error(exc, search_url)
+        if "HTTP Error 401" in error:
+            error = (
+                "Unsplash rejected the API key (HTTP 401); check the Unsplash API key "
+                "on the Sources page"
+            )
+        elif "HTTP Error 429" in error:
+            error = (
+                "Unsplash rate limit reached (HTTP 429); the search is retried on "
+                "the next refresh"
+            )
+        elif "HTTP Error 400" in error:
+            error = (
+                "Unsplash rejected the search (HTTP 400); check the search fields "
+                "on the Sources page"
+            )
+        if cached_files:
+            newest = max(cached_files, key=lambda path: path.stat().st_mtime)
+            return WebSourceStatus(search_url, "stale-kept", str(newest), detail=error)
+        return WebSourceStatus(search_url, "failed", detail=error)
+    image_urls = extract_unsplash_image_urls(listing_bytes, min_width=min_width)
+    if not image_urls:
+        if cached_files:
+            newest = max(cached_files, key=lambda path: path.stat().st_mtime)
+            return WebSourceStatus(
+                search_url, "empty", str(newest), detail="search lists no image URLs; cached copies kept"
+            )
+        return WebSourceStatus(search_url, "empty", detail="search lists no image URLs")
+    new_stems = [web_source_stem(url) for url in image_urls]
+    downloaded = 0
+    failures: list[str] = []
+    for url, stem in zip(image_urls, new_stems):
+        existing = _find_existing(cache_dir, stem)
+        if existing is not None:
+            continue
+        if cancelled is not None and cancelled():
+            raise WebSourceCancelled(f"cancelled before refreshing {url}")
+        data, extension, error = _download(url, fetcher)
+        if error is not None:
+            failures.append(error)
+            continue
+        assert data is not None and extension is not None  # guaranteed by _download
+        _atomic_write(cache_dir, f"{stem}{extension}", data)
+        downloaded += 1
+    for stem in old_stems - set(new_stems):
+        _delete_stem_files(cache_dir, stem)
+    _write_feed_sidecar(cache_dir, search_url, new_stems)
+    kept = len(new_stems) - downloaded - len(failures)
+    detail = f"{len(new_stems)} image(s) listed, {downloaded} downloaded, {kept} kept"
+    if failures:
+        detail += f", {len(failures)} failed: {failures[0]}"
+    return WebSourceStatus(search_url, "refreshed", detail=detail)
+
+
 def refresh_web_sources(
     profile: "Profile",
     working_directory: Path | str,
@@ -1337,6 +1685,7 @@ def refresh_web_sources(
     """
     entries = profile.web_sources
     pixabay_key = str(getattr(profile, "pixabay_api_key", "") or "")
+    unsplash_key = str(getattr(profile, "unsplash_api_key", "") or "")
     cache_dir = web_source_cache_dir(Path(working_directory))
     if fetch is not None:
         fetcher = fetch
@@ -1352,7 +1701,7 @@ def refresh_web_sources(
     results: list[WebSourceStatus] = []
     for entry in entries:
         url = entry["url"]
-        if entry["type"] in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE):
+        if entry["type"] in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE, WEB_UNSPLASH_TYPE):
             if entry["type"] == WEB_FEED_TYPE:
                 results.append(
                     _refresh_feed_entry(
@@ -1381,7 +1730,7 @@ def refresh_web_sources(
                         feed_fetcher=feed_fetcher,
                     )
                 )
-            else:  # WEB_PIXABAY_TYPE
+            elif entry["type"] == WEB_PIXABAY_TYPE:
                 results.append(
                     _refresh_pixabay_entry(
                         url,
@@ -1394,6 +1743,23 @@ def refresh_web_sources(
                         fetcher=fetcher,
                         feed_fetcher=feed_fetcher,
                         api_key=pixabay_key,
+                    )
+                )
+            else:  # WEB_UNSPLASH_TYPE
+                results.append(
+                    _refresh_unsplash_entry(
+                        url,
+                        cache_dir,
+                        dry_run=dry_run,
+                        force_refresh=force_refresh,
+                        current=current,
+                        refresh_window=refresh_window,
+                        cancelled=cancelled,
+                        fetcher=fetcher,
+                        feed_fetcher=fetch
+                        if fetch is not None
+                        else _unsplash_listing_fetcher(unsplash_key, proxy=proxy),
+                        api_key=unsplash_key,
                     )
                 )
             continue
@@ -1445,7 +1811,7 @@ def _prune_web_source_cache(cache_dir: Path, entries: list[dict[str, str]]) -> N
     live_feed_stems = {
         web_source_stem(entry["url"])
         for entry in entries
-        if entry["type"] in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE)
+        if entry["type"] in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE, WEB_UNSPLASH_TYPE)
     }
     sidecar_paths = [
         path for path in all_entries if path.is_file() and _FEED_SIDECAR_RE.match(path.name)

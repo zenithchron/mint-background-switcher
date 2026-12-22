@@ -30,6 +30,7 @@ from .config import (
     Config,
     Profile,
     _coerce_pixabay_api_key,
+    _coerce_unsplash_api_key,
     config_file,
     in_night_window,
     load_config,
@@ -65,14 +66,17 @@ from .sources import (
     WEB_FEED_TYPE,
     WEB_PIXABAY_TYPE,
     WEB_SOURCE_TYPE,
+    WEB_UNSPLASH_TYPE,
     WEB_WALLHAVEN_TYPE,
     WebSourceCancelled,
     WebSourceStatus,
     build_pixabay_search_url,
+    build_unsplash_search_url,
     build_wallhaven_search_url,
     normalize_web_proxy,
     pixabay_search_field_errors,
     refresh_web_sources,
+    unsplash_search_field_errors,
     validate_web_url,
     wallhaven_search_field_errors,
     web_source_cache_dir,
@@ -537,6 +541,53 @@ def set_pixabay_api_key(profile_name: str | None, raw_key: str) -> str:
 
     def _set(profile: Profile) -> str:
         profile.pixabay_api_key = saved
+        return saved
+
+    return _mutate_profile(profile_name, _set)
+
+
+def add_unsplash_search(
+    profile_name: str | None,
+    q: str = "",
+    orientation: str = "",
+    min_width: str = "",
+    order: str = "",
+) -> list[dict[str, str]]:
+    """Add one Unsplash search (free API key on the profile) to a profile.
+
+    The stored URL never carries the API key: it is sent as an
+    ``Authorization: Client-ID <key>`` header on the listing request from
+    the profile's ``unsplash_api_key`` at refresh time.
+    """
+    url = build_unsplash_search_url(q=q, orientation=orientation, min_width=min_width, order=order)
+    if url is None:
+        raise ValueError(
+            "; ".join(unsplash_search_field_errors(q, orientation, min_width, order))
+            or "not a valid Unsplash search"
+        )
+
+    def _add(profile: Profile) -> list[dict[str, str]]:
+        for entry in profile.web_sources:
+            if entry["url"] == url:
+                raise ValueError(f"already listed: {url}")
+        if len(profile.web_sources) >= MAX_WEB_SOURCES:
+            raise ValueError(f"a profile can list at most {MAX_WEB_SOURCES} web sources")
+        profile.web_sources = [*profile.web_sources, {"type": WEB_UNSPLASH_TYPE, "url": url}]
+        return [dict(entry) for entry in profile.web_sources]
+
+    return _mutate_profile(profile_name, _add)
+
+
+def set_unsplash_api_key(profile_name: str | None, raw_key: str) -> str:
+    """Store the profile's Unsplash API key ("" clears it).
+
+    Returns the coerced key that was saved ("" when cleared or unusable).
+    The key is never echoed by CLI output.
+    """
+    saved = _coerce_unsplash_api_key(raw_key)
+
+    def _set(profile: Profile) -> str:
+        profile.unsplash_api_key = saved
         return saved
 
     return _mutate_profile(profile_name, _set)

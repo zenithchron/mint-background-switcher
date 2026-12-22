@@ -4,6 +4,13 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.61] - 2026-12-22
+
+### Added
+
+- **Unsplash search sources** (roadmap group 3, the provider after Pixabay): **Settings → Sources → Web picture sources** gains an **Unsplash** button on the existing API key row, which now holds both keyed providers side by side (a **Pixabay API key** field and an **Unsplash API key** field) so the Settings window keeps its pinned 944×668 geometry. The field stores a free API key from unsplash.com per profile (at most 128 characters, no whitespace); the key is sent as the `Authorization: Client-ID <key>` header of each listing request and is never stored in the search URL, printed by the CLI, or included in the diagnostics report (only "set" / "not set" is reported). The **Unsplash** button opens a dialog with four optional filters — search text (up to 100 characters), orientation (all / landscape / portrait), minimum width in pixels, and order (relevance / latest) — and adds the search to the same per-profile list as a `https://api.unsplash.com/search/photos` URL (20-entry cap, shared with image URLs, feeds, and the other searches). With no key stored the button points at the key field instead of adding a source that could never refresh; a source whose key is later removed keeps its cached copies (`stale-kept`) and reports the missing key for that source only, and a key Unsplash rejects (HTTP 401) reports the rejection without breaking rotation. Each search caches up to 10 pictures, preferring the largest picture URL the API offers (full-size `raw`, then `full`, then `regular`), into `<working folder>/web_sources`, refreshed at most every 24 hours and pruned per search. Rows show Type **Unsplash**, and the Cached Pictures browser labels their pictures `[unsplash] <search URL>`. CLI: `mint-background-switcher web-source add-unsplash [--q QUERY] [--orientation landscape|portrait] [--min-width PX] [--order relevant|latest]` (all filters optional; no arguments is the most-relevant-all-pictures search) and `web-source unsplash-key [KEY] [--clear]` to show, set, or clear the profile's key (the key value is never printed).
+- Bumped the package version to `0.2.61`.
+
 ## [0.2.60] - 2026-12-21
 
 ### Added

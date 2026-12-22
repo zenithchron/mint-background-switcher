@@ -35,6 +35,8 @@ from .sources import (
     PIXABAY_CATEGORIES,
     PIXABAY_ORDERS,
     PIXABAY_ORIENTATIONS,
+    UNSPLASH_ORDERS,
+    UNSPLASH_ORIENTATIONS,
     WALLHAVEN_SORTINGS,
     all_web_source_entries,
     clear_web_source_cache,
@@ -52,6 +54,7 @@ from .service import (
     ShuffleNotApplicableError,
     add_excluded_source_paths,
     add_pixabay_search,
+    add_unsplash_search,
     add_wallhaven_search,
     add_web_source,
     black_screen,
@@ -71,6 +74,7 @@ from .service import (
     save_current_wallpaper,
     set_pixabay_api_key,
     set_source_disabled,
+    set_unsplash_api_key,
     set_web_proxy,
     shuffle_monitor_assignments,
     switch_once,
@@ -363,6 +367,49 @@ def build_parser() -> argparse.ArgumentParser:
         help="Clear the stored Pixabay API key",
     )
     ws_pixabay_key.add_argument("--profile")
+    ws_add_unsplash = web_source_sub.add_parser(
+        "add-unsplash",
+        help="Add an Unsplash search (free API key via 'unsplash-key KEY'); all filters are optional",
+    )
+    ws_add_unsplash.add_argument(
+        "--q",
+        default="",
+        help="Search text (keyword search, e.g. 'landscape sunset'; at most 100 characters)",
+    )
+    ws_add_unsplash.add_argument(
+        "--orientation",
+        default="",
+        choices=[*UNSPLASH_ORIENTATIONS],
+        help="Picture orientation filter (default: any)",
+    )
+    ws_add_unsplash.add_argument(
+        "--min-width",
+        default="",
+        help="Minimum picture width in pixels (0-100000; default: no limit)",
+    )
+    ws_add_unsplash.add_argument(
+        "--order",
+        default="",
+        choices=[*UNSPLASH_ORDERS],
+        help="Order the listing (default: relevance)",
+    )
+    ws_add_unsplash.add_argument("--profile")
+    ws_unsplash_key = web_source_sub.add_parser(
+        "unsplash-key",
+        help="Show, set, or clear the profile's free Unsplash API key (the key value is never printed)",
+    )
+    ws_unsplash_key.add_argument(
+        "key",
+        nargs="?",
+        default=None,
+        help="The Unsplash API key to store (omit with --clear to show the current state)",
+    )
+    ws_unsplash_key.add_argument(
+        "--clear",
+        action="store_true",
+        help="Clear the stored Unsplash API key",
+    )
+    ws_unsplash_key.add_argument("--profile")
     ws_remove = web_source_sub.add_parser("remove", help="Remove a web source URL from the profile")
     ws_remove.add_argument("url")
     ws_remove.add_argument("--profile")
@@ -740,6 +787,14 @@ def main(argv: list[str] | None = None) -> int:
                     min_width=args.min_width,
                     order=args.order,
                 )
+            elif args.web_source_command == "add-unsplash":
+                sources = add_unsplash_search(
+                    args.profile,
+                    q=args.q,
+                    orientation=args.orientation,
+                    min_width=args.min_width,
+                    order=args.order,
+                )
             elif args.web_source_command == "pixabay-key":
                 if args.clear and args.key:
                     raise ValueError("give either a key to store or --clear, not both")
@@ -753,6 +808,24 @@ def main(argv: list[str] | None = None) -> int:
                 print(
                     json.dumps(
                         {"profile": profile_name, "pixabay_api_key_set": key_set},
+                        indent=2,
+                        sort_keys=True,
+                    )
+                )
+                return 0
+            elif args.web_source_command == "unsplash-key":
+                if args.clear and args.key:
+                    raise ValueError("give either a key to store or --clear, not both")
+                if args.clear:
+                    set_unsplash_api_key(args.profile, "")
+                elif args.key:
+                    set_unsplash_api_key(args.profile, args.key)
+                key_set = bool(
+                    load_config(create=False).get_profile(args.profile).unsplash_api_key
+                )
+                print(
+                    json.dumps(
+                        {"profile": profile_name, "unsplash_api_key_set": key_set},
                         indent=2,
                         sort_keys=True,
                     )

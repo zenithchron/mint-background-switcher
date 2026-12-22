@@ -107,6 +107,8 @@ MAX_IDLE_SECONDS = 86_400
 MAX_POST_SWITCH_COMMAND_LENGTH = 300
 # Cap the stored Pixabay API key; keys longer than this are dropped on load.
 MAX_PIXABAY_API_KEY_LENGTH = 128
+# Cap the stored Unsplash API key; keys longer than this are dropped on load.
+MAX_UNSPLASH_API_KEY_LENGTH = 128
 # Cinnamon keybinding strings are short ("<Primary><Alt>n"). Cap the length so
 # a malformed saved value can never balloon the config, and drop control
 # characters that would make the gsettings command ambiguous.
@@ -437,22 +439,32 @@ def _coerce_post_switch_command(value: Any) -> str:
     return text
 
 
-def _coerce_pixabay_api_key(value: Any) -> str:
-    """Normalize the stored Pixabay API key, or drop it when unusable.
+def _coerce_web_api_key(value: Any, max_length: int) -> str:
+    """Normalize a stored web-source API key, or drop it when unusable.
 
-    The key is a single token without whitespace, at most
-    ``MAX_PIXABAY_API_KEY_LENGTH`` characters. Anything else is dropped
-    rather than truncated: a saved config never holds a silently altered
-    user value (an over-long key would fail at fetch time anyway).
+    A key is a single token without whitespace, at most ``max_length``
+    characters. Anything else is dropped rather than truncated: a saved
+    config never holds a silently altered user value (an over-long key
+    would fail at fetch time anyway).
     """
     if not isinstance(value, str):
         return ""
     text = value.strip()
-    if not text or len(text) > MAX_PIXABAY_API_KEY_LENGTH:
+    if not text or len(text) > max_length:
         return ""
     if any(ch.isspace() for ch in text):
         return ""
     return text
+
+
+def _coerce_pixabay_api_key(value: Any) -> str:
+    """Normalize the stored Pixabay API key, or drop it when unusable."""
+    return _coerce_web_api_key(value, MAX_PIXABAY_API_KEY_LENGTH)
+
+
+def _coerce_unsplash_api_key(value: Any) -> str:
+    """Normalize the stored Unsplash API key, or drop it when unusable."""
+    return _coerce_web_api_key(value, MAX_UNSPLASH_API_KEY_LENGTH)
 
 
 def _coerce_hotkey(value: Any, default: str) -> str:
@@ -685,6 +697,14 @@ class Profile:
     # positional-argument order stays stable (see
     # tests/test_config.py::test_postcard_background_preserves_legacy_profile_positional_arguments).
     pixabay_api_key: str = ""
+    # Free Unsplash API key used to refresh Unsplash web sources. It is
+    # sent as an ``Authorization: Client-ID <key>`` header on the listing
+    # request at refresh time and never stored in the source URL.
+    # "" = no key set (Unsplash searches then report a missing-key status
+    # and never fetch). Appended last so the legacy positional-argument
+    # order stays stable (see
+    # tests/test_config.py::test_postcard_background_preserves_legacy_profile_positional_arguments).
+    unsplash_api_key: str = ""
 
     @classmethod
     def from_dict(cls, name: str, data: dict[str, Any]) -> "Profile":
@@ -786,6 +806,7 @@ class Profile:
                 data.get("overlay_calendar_view")
             ),
             pixabay_api_key=_coerce_pixabay_api_key(data.get("pixabay_api_key", "")),
+            unsplash_api_key=_coerce_unsplash_api_key(data.get("unsplash_api_key", "")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -852,6 +873,7 @@ class Profile:
             "polaroid_overlap": self.polaroid_overlap,
             "overlay_calendar_view": self.overlay_calendar_view,
             "pixabay_api_key": self.pixabay_api_key,
+            "unsplash_api_key": self.unsplash_api_key,
         }
 
     def folders_for_monitor(self, monitor_name: str) -> list[str]:

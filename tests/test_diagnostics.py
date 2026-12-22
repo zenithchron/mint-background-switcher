@@ -110,11 +110,38 @@ def test_cli_diagnostics_counts_wallhaven_searches_and_masks_them(monkeypatch, t
     assert cli.main(["diagnostics"]) == 0
     output = capsys.readouterr().out
 
-    assert "Web sources: 2 (1 feed(s), 1 Wallhaven search(es), 0 Pixabay search(es)), shown masked" in output
+    assert "Web sources: 2 (1 feed(s), 1 Wallhaven search(es), 0 Pixabay search(es), 0 Unsplash search(es)), shown masked" in output
     assert "https://wallhaven.cc (Wallhaven search)" in output
     assert "https://example.com (feed)" in output
     # No part of the search query may leak into the shareable report.
     for fragment in ("q=landscape", "sunset", "sorting=views"):
+        assert fragment not in output
+
+
+def test_cli_diagnostics_counts_unsplash_searches_and_masks_them(monkeypatch, tmp_path, capsys):
+    (tmp_path / "config").mkdir()
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    search_url = "https://api.unsplash.com/search/photos?query=landscape"
+    profile = Profile(
+        name="Default",
+        mode="span",
+        shared_folders=[],
+        web_sources=[
+            {"type": "unsplash", "url": search_url},
+        ],
+        unsplash_api_key="unsplash-secret-key-123",
+    )
+    save_config(Config(active_profile="Default", profiles={"Default": profile}))
+
+    assert cli.main(["diagnostics"]) == 0
+    output = capsys.readouterr().out
+
+    assert "Web sources: 1 (0 feed(s), 0 Wallhaven search(es), 0 Pixabay search(es), 1 Unsplash search(es)), shown masked" in output
+    assert "https://api.unsplash.com (Unsplash search)" in output
+    assert "Unsplash API key: set (value never included)" in output
+    # No part of the search query or the key may leak into the shareable report.
+    for fragment in ("query=landscape", "unsplash-secret-key-123"):
         assert fragment not in output
 
 

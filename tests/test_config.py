@@ -1021,3 +1021,30 @@ def test_pixabay_api_key_drops_unusable_values():
     assert non_string.get_profile().pixabay_api_key == ""
     none_value = Config.from_dict({"active_profile": "P", "profiles": {"P": {"pixabay_api_key": None}}})
     assert none_value.get_profile().pixabay_api_key == ""
+
+
+def test_unsplash_api_key_roundtrip_with_backward_compatible_default():
+    defaults = Config.from_dict({"active_profile": "P", "profiles": {"P": {}}})
+    assert defaults.get_profile().unsplash_api_key == ""
+    assert defaults.to_dict()["profiles"]["P"]["unsplash_api_key"] == ""
+
+    keyed = Config.from_dict(
+        {"active_profile": "P", "profiles": {"P": {"unsplash_api_key": "  free-key-123 "}}}
+    )
+    assert keyed.get_profile().unsplash_api_key == "free-key-123"
+    assert keyed.to_dict()["profiles"]["P"]["unsplash_api_key"] == "free-key-123"
+
+
+def test_unsplash_api_key_drops_unusable_values():
+    too_long = Config.from_dict({"active_profile": "P", "profiles": {"P": {"unsplash_api_key": "x" * 129}}})
+    assert too_long.get_profile().unsplash_api_key == ""
+    boundary = Config.from_dict({"active_profile": "P", "profiles": {"P": {"unsplash_api_key": "x" * 128}}})
+    assert boundary.get_profile().unsplash_api_key == "x" * 128
+    with_whitespace = Config.from_dict(
+        {"active_profile": "P", "profiles": {"P": {"unsplash_api_key": "ab cd"}}}
+    )
+    assert with_whitespace.get_profile().unsplash_api_key == ""
+    non_string = Config.from_dict({"active_profile": "P", "profiles": {"P": {"unsplash_api_key": 12345}}})
+    assert non_string.get_profile().unsplash_api_key == ""
+    none_value = Config.from_dict({"active_profile": "P", "profiles": {"P": {"unsplash_api_key": None}}})
+    assert none_value.get_profile().unsplash_api_key == ""
