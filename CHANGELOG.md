@@ -4,6 +4,13 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.62] - 2026-12-24
+
+### Added
+
+- **Flickr search sources** (roadmap group 3, the provider after Unsplash): **Settings → Sources → Web picture sources** gains a **Flickr** button on the shared API key row, which now holds all three keyed providers side by side (a **Pixabay key**, **Unsplash key**, and **Flickr key** field — the row's labels were shortened from "... API key" to "... key" so the three groups keep the row inside the pinned 944×668 Settings geometry). The field stores a free API key from flickr.com per profile (at most 128 characters, no whitespace); the key rides as the `api_key` request parameter of each listing request and is never stored in the search URL, printed by the CLI, or included in the diagnostics report (only "set" / "not set" is reported), including in refresh failure messages (which show the stored keyless search URL instead of the request URL). The **Flickr** button opens a dialog with two optional filters — search text (up to 100 characters) and sort order (recently posted / relevance / most interesting) — and adds the search to the same per-profile list as an `https://api.flickr.com/services/rest/` URL (20-entry cap, shared with image URLs, feeds, and the other searches). With no key stored the button points at the key field instead of adding a source that could never refresh; a source whose key is later removed keeps its cached copies (`stale-kept`) and reports the missing key for that source only, a rejected request (HTTP 400) or a failed listing (Flickr's `stat: fail` documents: invalid key, rate limit, service unavailable) is reported for that source only, and unauthenticated results are safe-for-work. Each search caches up to 10 pictures — one per photo, preferring the largest picture URL the API offers (original, then 1600 px, then 1024 px, then 800 px) — into `<working folder>/web_sources`, refreshed at most every 24 hours and pruned per search. Rows show Type **Flickr**, the Cached Pictures browser labels their pictures `[flickr] <search URL>`, and the diagnostics report counts Flickr searches in the per-profile web source summary. CLI: `mint-background-switcher web-source add-flickr [--q QUERY] [--sort relevance|date-posted-desc|interestingness-desc]` (all filters optional; no arguments is the bare most-recently-posted search) and `web-source flickr-key [KEY] [--clear]` to show, set, or clear the profile's key (the key value is never printed).
+- Bumped the package version to `0.2.62`.
+
 ## [0.2.61] - 2026-12-22
 
 ### Added

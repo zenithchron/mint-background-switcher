@@ -529,6 +529,144 @@ def test_web_source_refresh_failure_output_never_contains_unsplash_key(monkeypat
     assert "Temporary failure in name resolution" in raw
 
 
+def test_web_source_add_flickr_round_trip(monkeypatch, tmp_path, capsys):
+    from mint_background_switcher.config import Config, Profile, save_config
+
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    save_config(Config(active_profile="P", profiles={"P": Profile(name="P")}))
+
+    # no filters: the bare listing (the API then returns its default order)
+    assert cli.main(["web-source", "add-flickr"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out == {
+        "profile": "P",
+        "web_sources": [
+            {
+                "type": "flickr",
+                "url": "https://api.flickr.com/services/rest/?method=flickr.photos.search&per_page=10",
+            }
+        ],
+    }
+
+    # filters build the query string; duplicates are rejected
+    assert (
+        cli.main(
+            [
+                "web-source",
+                "add-flickr",
+                "--q",
+                "landscape sunset",
+                "--sort",
+                "interestingness-desc",
+            ]
+        )
+        == 0
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["web_sources"][1] == {
+        "type": "flickr",
+        "url": (
+            "https://api.flickr.com/services/rest/"
+            "?method=flickr.photos.search&text=landscape+sunset&sort=interestingness-desc&per_page=10"
+        ),
+    }
+    assert (
+        cli.main(
+            [
+                "web-source",
+                "add-flickr",
+                "--q",
+                "landscape sunset",
+                "--sort",
+                "interestingness-desc",
+            ]
+        )
+        == 1
+    )
+
+    # invalid fields are rejected without mutating the profile
+    assert cli.main(["web-source", "add-flickr", "--q", "x" * 101]) == 1
+    with pytest.raises(SystemExit) as exc:  # unknown --sort choice is an argparse error
+        cli.main(["web-source", "add-flickr", "--sort", "oldest"])
+    assert exc.value.code == 2
+    assert cli.main(["web-source", "list"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert len(out["web_sources"]) == 2
+
+
+def test_web_source_flickr_key_set_show_clear_never_prints_the_key(monkeypatch, tmp_path, capsys):
+    from mint_background_switcher.config import Config, Profile, load_config, save_config
+
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    save_config(Config(active_profile="P", profiles={"P": Profile(name="P")}))
+
+    # set stores the key and reports only whether one is set
+    assert cli.main(["web-source", "flickr-key", "freekey-123"]) == 0
+    raw = capsys.readouterr().out
+    assert json.loads(raw) == {"profile": "P", "flickr_api_key_set": True}
+    assert "freekey-123" not in raw
+
+    # show reports the same state without the value
+    assert cli.main(["web-source", "flickr-key"]) == 0
+    raw = capsys.readouterr().out
+    assert json.loads(raw) == {"profile": "P", "flickr_api_key_set": True}
+    assert "freekey-123" not in raw
+
+    saved = load_config(create=False)
+    assert saved.get_profile().flickr_api_key == "freekey-123"
+
+    # unusable values are stored as empty and reported as not set
+    assert cli.main(["web-source", "flickr-key", "ab cd"]) == 0
+    raw = capsys.readouterr().out
+    assert json.loads(raw) == {"profile": "P", "flickr_api_key_set": False}
+    assert "ab cd" not in raw
+    assert load_config(create=False).get_profile().flickr_api_key == ""
+
+    # clear removes it; clearing and setting at once is rejected
+    assert cli.main(["web-source", "flickr-key", "freekey-123", "--clear"]) == 1
+    assert "freekey-123" not in capsys.readouterr().out
+    assert cli.main(["web-source", "flickr-key", "--clear"]) == 0
+    raw = capsys.readouterr().out
+    assert json.loads(raw) == {"profile": "P", "flickr_api_key_set": False}
+    assert load_config(create=False).get_profile().flickr_api_key == ""
+
+
+def test_web_source_refresh_failure_output_never_contains_flickr_key(monkeypatch, tmp_path, capsys):
+    # The real _fetch_url embeds the full request URL in its error text.
+    # For Flickr the request URL carries the profile's key, so the CLI
+    # refresh output must contain only the stored keyless search URL.
+    from mint_background_switcher import sources as sources_module
+    from mint_background_switcher.config import Config, Profile, save_config
+    from mint_background_switcher.sources import WebSourceFetchError
+
+    key = "secretkey-9876543210"
+    search_url = "https://api.flickr.com/services/rest/?method=flickr.photos.search&text=landscape&per_page=10"
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / ".mint-background-switcher-storage.json").write_text(
+        json.dumps({"application": "mint-background-switcher", "schema": 1}), encoding="utf-8"
+    )
+    cfg = Config(active_profile="P", profiles={"P": Profile(name="P")})
+    cfg.working_directory = str(work)
+    cfg.get_profile("P").web_sources = [{"type": "flickr", "url": search_url}]
+    cfg.get_profile("P").flickr_api_key = key
+    save_config(cfg)
+
+    def boom(url, *args, **kwargs):
+        raise WebSourceFetchError(
+            f"<urlopen error [Errno -3] Temporary failure in name resolution> ({url})"
+        )
+
+    monkeypatch.setattr(sources_module, "_fetch_url", boom)
+    assert cli.main(["web-source", "refresh"]) == 0
+    raw = capsys.readouterr().out
+    assert key not in raw
+    assert "api_key" not in raw
+    assert search_url in raw
+    assert "Temporary failure in name resolution" in raw
+
+
 def test_exclude_path_add_list_remove_round_trip(monkeypatch, tmp_path, capsys):
     from mint_background_switcher.config import Config, Profile, save_config
 

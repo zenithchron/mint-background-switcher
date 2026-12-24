@@ -29,12 +29,15 @@ Design notes:
   the first ``WALLHAVEN_MAX_IMAGES`` entries. The listing is fetched from
   the keyless public API (no account, no API key) and never requests
   anything beyond the default SFW purity.
-* Pixabay and Unsplash searches are the same scheme with a per-profile free
-  API key. The key is never stored in the source URL: Pixabay receives it as
-  a ``key`` query parameter appended to the listing request, Unsplash as an
-  ``Authorization: Client-ID <key>`` request header, so the key can never
-  appear in a stored entry, a log line, or a status detail. Both APIs'
-  default content filter (safe for work) is used; nothing beyond it is ever
+* Pixabay, Unsplash, and Flickr searches are the same scheme with a
+  per-profile free API key. The key is never stored in the source URL:
+  Pixabay and Flickr receive it as a query parameter (``key`` / ``api_key``)
+  appended to the listing request, Unsplash as an ``Authorization:
+  Client-ID *** request header, so the key can never appear in a
+  stored entry, a log line, or a status detail (listing error text is
+  rewritten to carry the stored keyless URL instead). Pixabay's and
+  Unsplash's default content filter (safe for work) is used, and unauthenticated
+  Flickr calls can only ever see safe content, so nothing beyond it is ever
   requested.
 * Dry runs never touch the network or the cache.
 * Cache files are named ``<sha256(url) prefix>.<ext>``. Files for URLs that
@@ -74,6 +77,7 @@ WEB_FEED_TYPE = "feed"
 WEB_WALLHAVEN_TYPE = "wallhaven"
 WEB_PIXABAY_TYPE = "pixabay"
 WEB_UNSPLASH_TYPE = "unsplash"
+WEB_FLICKR_TYPE = "flickr"
 WEB_SOURCE_DIRNAME = "web_sources"
 MAX_WEB_SOURCES = 20
 MAX_WEB_SOURCE_URL_LENGTH = 2048
@@ -150,6 +154,28 @@ UNSPLASH_MAX_MIN_WIDTH = 100_000
 # is a client-side result filter (the search API has no width parameter);
 # it is stripped before the listing request and applied to the results.
 _UNSPLASH_QUERY_PARAMS = frozenset({"query", "orientation", "order_by", "min_width", "per_page"})
+
+# Flickr Photos search API (free key required;
+# https://www.flickr.com/services/api/flickr.photos.search.html).
+# The API key is never stored in the source URL: it lives on the profile and
+# is appended to the listing request at refresh time.
+FLICKR_SEARCH_BASE = "https://api.flickr.com/services/rest/"
+FLICKR_SEARCH_METHOD = "flickr.photos.search"
+FLICKR_MAX_IMAGES = 10
+FLICKR_MAX_QUERY_LENGTH = 100
+FLICKR_PER_PAGE = 10
+# Response fields carrying a directly downloadable picture, best first:
+# `url_o` (original size), then `url_z` (1600px), `url_l` (1024px) and
+# `url_c` (800px). The smaller fields are never used: wallpaper pictures
+# are scaled to the display anyway.
+FLICKR_IMAGE_FIELDS = ("url_o", "url_z", "url_l", "url_c")
+# Sorting values accepted by the API ("date-posted-desc" is the API default).
+FLICKR_SORTS = ("relevance", "date-posted-desc", "interestingness-desc")
+# The only query parameters a stored Flickr search URL may carry — the
+# parameters MBS itself builds. A hand-edited entry with anything else (in
+# particular the api_key parameter) is dropped, never fetched.
+_FLICKR_QUERY_PARAMS = frozenset({"method", "text", "sort", "per_page"})
+_FLICKR_JSONP_PREFIX = "jsonFlickrApi("
 
 # Mirrors images.SUPPORTED_EXTENSIONS (importing images here would cycle
 # through config).
@@ -711,15 +737,333 @@ def _unsplash_listing_fetcher(api_key: str, proxy: str = "") -> Callable[[str], 
     return fetcher
 
 
+def validate_flickr_url(raw: Any) -> str | None:
+    """Normalize/validate a stored Flickr search-listing URL.
+
+    Only the fixed public REST endpoint is a valid Flickr source:
+    ``https://api.flickr.com/services/rest/`` (with or without the trailing
+    slash) carrying the search method and only the parameters MBS builds
+    (text, sort, per_page). The API key is never a query parameter — it is
+    appended to the listing request at refresh time — so a hand-edited entry
+    carrying an ``api_key`` (or any other) parameter is dropped, never
+    fetched. Returns the canonical URL (original parameter order) when valid,
+    else None.
+    """
+    url = validate_web_url(raw)
+    if url is None:
+        return None
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https":
+        return None  # the fixed public endpoint is https-only
+    if parts.netloc.lower() != "api.flickr.com" or parts.path not in (
+        "/services/rest",
+        "/services/rest/",
+    ):
+        return None
+    params = urllib.parse.parse_qsl(parts.query)
+    if any(key not in _FLICKR_QUERY_PARAMS for key, _ in params):
+        return None
+    for key, value in params:
+        if key == "method" and value != FLICKR_SEARCH_METHOD:
+            return None
+    if params:
+        return f"{FLICKR_SEARCH_BASE}?{urllib.parse.urlencode(params)}"
+    return FLICKR_SEARCH_BASE
+
+
+def flickr_search_field_errors(q: str = "", sort: str = "") -> list[str]:
+    """Human-readable problems with Flickr search dialog fields.
+
+    Empty list means the fields build a valid search URL. Both fields are
+    optional and each is checked independently so every problem is reported
+    at once.
+    """
+    if not all(isinstance(value, str) for value in (q, sort)):
+        return ["search fields must be text"]
+    errors: list[str] = []
+    query = q.strip()
+    if len(query) > FLICKR_MAX_QUERY_LENGTH:
+        errors.append(f"Search text is at most {FLICKR_MAX_QUERY_LENGTH} characters.")
+    if sort and sort not in FLICKR_SORTS:
+        errors.append("Unknown sort choice.")
+    return errors
+
+
+def build_flickr_search_url(q: str = "", sort: str = "") -> str | None:
+    """Build the canonical Flickr search-listing URL for the given fields.
+
+    Empty fields are omitted from the query string; the search method and
+    the listing page size are always sent. An all-empty search is the bare
+    search (the API then returns its default: the most recently posted
+    pictures). Returns None when any field is invalid (see
+    ``flickr_search_field_errors``). The URL never carries the API key.
+    """
+    if flickr_search_field_errors(q, sort):
+        return None
+    params: dict[str, str] = {"method": FLICKR_SEARCH_METHOD}
+    query = q.strip()
+    if query:
+        params["text"] = query
+    if sort:
+        params["sort"] = sort
+    params["per_page"] = str(FLICKR_PER_PAGE)
+    url = FLICKR_SEARCH_BASE + "?" + urllib.parse.urlencode(params)
+    return validate_flickr_url(url)
+
+
+def _flickr_document(data: bytes) -> Any:
+    """Parse a Flickr listing response, unwrapping the JSONP envelope.
+
+    Flickr answers ``format=json`` with ``jsonFlickrApi({...})`` (a plain
+    JSON document when the envelope is absent); both shapes are accepted.
+    Raises ValueError when the payload is not a JSON document.
+    """
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError("listing is not UTF-8 text") from exc
+    text = text.strip()
+    if text.startswith(_FLICKR_JSONP_PREFIX) and text.endswith(")"):
+        text = text[len(_FLICKR_JSONP_PREFIX) : -1]
+    try:
+        return json.loads(text)
+    except ValueError as exc:
+        raise ValueError("listing is not a JSON document") from exc
+
+
+def flickr_listing_error(data: bytes) -> str | None:
+    """A friendly message when a Flickr listing is a failure, else None.
+
+    Flickr answers most failures with HTTP 200 and a ``stat: "fail"``
+    document (invalid API key, rate limit, ...). The known error codes are
+    mapped to actionable text that points at the key field or the next
+    refresh; unknown codes carry the API's own short message. The result
+    never contains the request URL or the API key.
+    """
+    try:
+        document = _flickr_document(data)
+    except ValueError as exc:
+        return f"Flickr returned a listing that is not readable ({exc})"
+    if not isinstance(document, dict):
+        return "Flickr returned a listing that is not an object"
+    if document.get("stat") != "fail":
+        return None
+    code = document.get("code")
+    message = document.get("message")
+    message = str(message) if isinstance(message, str) else ""
+    # The API emits integer codes; accept numeric strings too so a
+    # hand-built or proxied fail document still maps to friendly text.
+    if code is not None:
+        try:
+            code = int(code)
+        except (TypeError, ValueError):
+            pass
+    if code == 100:
+        return (
+            "Flickr rejected the API key; check the Flickr API key "
+            "on the Sources page"
+        )
+    if code == 101:
+        return (
+            "Flickr rate limit reached; the search is retried on "
+            "the next refresh"
+        )
+    if code == 3:
+        return (
+            "Flickr's service is temporarily unavailable; the search is "
+            "retried on the next refresh"
+        )
+    detail = f" code {code}" if isinstance(code, int) else ""
+    if message:
+        detail += f": {message[:120]}"
+    return f"Flickr search failed{detail}"
+
+
+def extract_flickr_image_urls(data: bytes, limit: int = FLICKR_MAX_IMAGES) -> list[str]:
+    """Parse a Flickr search-listing response and return image URLs.
+
+    For each photo in listing order, takes the best directly downloadable
+    picture URL the photo offers (original size, then 1600px, 1024px, 800px),
+    de-duplicated and bounded by ``limit``. A ``stat: "fail"`` document,
+    malformed JSON, a non-listing document, and photos without a usable
+    http(s) image URL are all skipped — extraction is fail-open and never
+    raises.
+    """
+    try:
+        document = _flickr_document(data)
+    except ValueError:
+        return []
+    if not isinstance(document, dict) or document.get("stat") == "fail":
+        return []
+    photos = document.get("photos")
+    if not isinstance(photos, dict):
+        return []
+    listing = photos.get("photo")
+    if isinstance(listing, dict):
+        listing = [listing]
+    if not isinstance(listing, list):
+        return []
+    urls: list[str] = []
+    seen: set[str] = set()
+    for photo in listing:
+        if len(urls) >= limit:
+            break
+        if not isinstance(photo, dict):
+            continue
+        # one candidate per photo: the best size it offers. The fields are
+        # the same picture at different sizes — taking several would file
+        # near-duplicate wallpapers into the profile
+        for field in FLICKR_IMAGE_FIELDS:
+            candidate = photo.get(field)
+            if not isinstance(candidate, str):
+                continue
+            url = validate_web_url(candidate)
+            if url is None:
+                continue
+            if url not in seen:
+                seen.add(url)
+                urls.append(url)
+            break
+    return urls
+
+
+def _flickr_listing_url(search_url: str, api_key: str) -> str:
+    """The stored search URL plus the profile's key and the JSON extras.
+
+    The stored URL never carries the API key: ``api_key`` is appended to the
+    listing request together with ``format=json`` and the ``extras`` the
+    image-URL fields come from.
+    """
+    parts = urllib.parse.urlsplit(search_url)
+    params = list(urllib.parse.parse_qsl(parts.query))
+    params.append(("api_key", api_key))
+    params.append(("format", "json"))
+    params.append(("extras", ",".join(FLICKR_IMAGE_FIELDS)))
+    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(params)))
+
+
+def _refresh_flickr_entry(
+    search_url: str,
+    cache_dir: Path,
+    *,
+    dry_run: bool,
+    force_refresh: bool,
+    current: float,
+    refresh_window: float,
+    cancelled: Callable[[], bool] | None,
+    fetcher: Callable[[str], bytes],
+    feed_fetcher: Callable[[str], bytes] | None = None,
+    api_key: str = "",
+) -> WebSourceStatus:
+    """Resolve one Flickr search entry to cached images. Never raises.
+
+    The stored URL never carries the API key; the key from the profile is
+    appended as an ``api_key`` query parameter on the listing request (the
+    8 MiB listing budget). Without a key nothing is fetched: a previous
+    cached copy is kept as ``stale-kept``, otherwise the entry is ``failed``
+    with a pointer at the key field. The first ``FLICKR_MAX_IMAGES`` picture
+    URLs are downloaded and pictures the listing no longer returns are
+    pruned, through the same sidecar scheme as feeds. Because the key
+    travels in the request URL, a fetch error's URL is rewritten to the
+    stored keyless search URL before it is reported, and a ``stat: "fail"``
+    document (HTTP 200) is mapped to a friendly message without the URL at
+    all.
+    """
+    sidecar = _feed_sidecar_path(cache_dir, search_url)
+    old_stems = _read_feed_sidecar(sidecar)
+    cached_files = [path for path in (_find_existing(cache_dir, stem) for stem in old_stems) if path is not None]
+    if dry_run:
+        if cached_files:
+            return WebSourceStatus(search_url, "cached", detail=f"{len(cached_files)} image(s) cached")
+        return WebSourceStatus(search_url, "skipped", detail="no cached copy yet; dry runs never download")
+    if old_stems and not force_refresh:
+        sidecar_age = current - sidecar.stat().st_mtime if sidecar.is_file() else None
+        if sidecar_age is not None and sidecar_age < refresh_window and cached_files:
+            return WebSourceStatus(search_url, "cached", detail=f"{len(cached_files)} image(s) cached")
+    if cancelled is not None and cancelled():
+        raise WebSourceCancelled(f"cancelled before refreshing {search_url}")
+    if not api_key.strip():
+        detail = (
+            "no Flickr API key set; enter your free key "
+            "(flickr.com) on the Sources page and Save the profile"
+        )
+        if cached_files:
+            newest = max(cached_files, key=lambda path: path.stat().st_mtime)
+            return WebSourceStatus(
+                search_url, "stale-kept", str(newest), detail=f"{detail}; cached copies kept"
+            )
+        return WebSourceStatus(search_url, "failed", detail=detail)
+    if feed_fetcher is None:
+        feed_fetcher = lambda url: _fetch_url(url, FEED_MAX_DOWNLOAD_BYTES)
+    listing_url = _flickr_listing_url(search_url, api_key.strip())
+    try:
+        listing_bytes = feed_fetcher(listing_url)
+    except Exception as exc:
+        error = str(exc) or _describe_error(exc, search_url)
+        if "HTTP Error 400" in error:
+            error = (
+                "Flickr rejected the request (HTTP 400); check the API key and "
+                "search fields on the Sources page"
+            )
+        elif listing_url in error:
+            # _fetch_url error text embeds the full request URL, which
+            # carries the profile's API key. The status detail is shown
+            # in CLI output and the Settings refresh dialog, so it must
+            # carry only the stored keyless search URL.
+            error = error.replace(listing_url, search_url)
+        if cached_files:
+            newest = max(cached_files, key=lambda path: path.stat().st_mtime)
+            return WebSourceStatus(search_url, "stale-kept", str(newest), detail=error)
+        return WebSourceStatus(search_url, "failed", detail=error)
+    api_error = flickr_listing_error(listing_bytes)
+    if api_error is not None:
+        if cached_files:
+            newest = max(cached_files, key=lambda path: path.stat().st_mtime)
+            return WebSourceStatus(search_url, "stale-kept", str(newest), detail=api_error)
+        return WebSourceStatus(search_url, "failed", detail=api_error)
+    image_urls = extract_flickr_image_urls(listing_bytes)
+    if not image_urls:
+        if cached_files:
+            newest = max(cached_files, key=lambda path: path.stat().st_mtime)
+            return WebSourceStatus(
+                search_url, "empty", str(newest), detail="search lists no image URLs; cached copies kept"
+            )
+        return WebSourceStatus(search_url, "empty", detail="search lists no image URLs")
+    new_stems = [web_source_stem(url) for url in image_urls]
+    downloaded = 0
+    failures: list[str] = []
+    for url, stem in zip(image_urls, new_stems):
+        existing = _find_existing(cache_dir, stem)
+        if existing is not None:
+            continue
+        if cancelled is not None and cancelled():
+            raise WebSourceCancelled(f"cancelled before refreshing {url}")
+        data, extension, error = _download(url, fetcher)
+        if error is not None:
+            failures.append(error)
+            continue
+        assert data is not None and extension is not None  # guaranteed by _download
+        _atomic_write(cache_dir, f"{stem}{extension}", data)
+        downloaded += 1
+    for stem in old_stems - set(new_stems):
+        _delete_stem_files(cache_dir, stem)
+    _write_feed_sidecar(cache_dir, search_url, new_stems)
+    kept = len(new_stems) - downloaded - len(failures)
+    detail = f"{len(new_stems)} image(s) listed, {downloaded} downloaded, {kept} kept"
+    if failures:
+        detail += f", {len(failures)} failed: {failures[0]}"
+    return WebSourceStatus(search_url, "refreshed", detail=detail)
+
+
 def coerce_web_sources(value: Any) -> list[dict[str, str]]:
     """Normalize a config ``web_sources`` list: validate, de-dupe, bound count.
 
-    Entries keep one of the five provider types: ``url`` (direct image),
+    Entries keep one of the six provider types: ``url`` (direct image),
     ``feed`` (RSS/Atom), ``wallhaven`` (search-listing URL), ``pixabay``
-    (search-listing URL), or ``unsplash`` (search-listing URL). A
-    wallhaven/pixabay/unsplash entry must point at its provider's search
-    endpoint, otherwise it is dropped; any other unrecognized type is read
-    as a direct image URL.
+    (search-listing URL), ``unsplash`` (search-listing URL), or ``flickr``
+    (search-listing URL). A wallhaven/pixabay/unsplash/flickr entry must
+    point at its provider's search endpoint, otherwise it is dropped; any
+    other unrecognized type is read as a direct image URL.
     """
     if not isinstance(value, list):
         return []
@@ -745,6 +1089,10 @@ def coerce_web_sources(value: Any) -> list[dict[str, str]]:
             if validate_unsplash_url(url) is None:
                 continue
             kind = WEB_UNSPLASH_TYPE
+        elif item.get("type") == WEB_FLICKR_TYPE:
+            if validate_flickr_url(url) is None:
+                continue
+            kind = WEB_FLICKR_TYPE
         elif item.get("type") == WEB_FEED_TYPE:
             kind = WEB_FEED_TYPE
         else:
@@ -766,13 +1114,14 @@ def web_source_cached_count(cache_dir: Path, entry: dict[str, str]) -> int:
     """Count cache files currently held for one configured web source entry.
 
     A direct URL counts its own cached image; a feed or search (Wallhaven,
-    Pixabay, or Unsplash) counts the cached pictures its sidecar still lists.
+    Pixabay, Unsplash, or Flickr) counts the cached pictures its sidecar
+    still lists.
     Fail-open: a missing or unreadable cache directory reports zero, and
     callers treat zero as "not cached yet".
     """
     try:
         url = entry["url"]
-        if entry.get("type") in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE, WEB_UNSPLASH_TYPE):
+        if entry.get("type") in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE, WEB_UNSPLASH_TYPE, WEB_FLICKR_TYPE):
             stems = _read_feed_sidecar(_feed_sidecar_path(Path(cache_dir), url))
         else:
             stems = {web_source_stem(url)}
@@ -788,7 +1137,7 @@ class CachedPicture:
     path: str
     name: str
     source_url: str | None
-    source_type: str  # "url" | "feed" | "wallhaven" | "pixabay" | "unsplash" | "orphan"
+    source_type: str  # "url" | "feed" | "wallhaven" | "pixabay" | "unsplash" | "flickr" | "orphan"
     mtime: float
     size: int
 
@@ -857,7 +1206,7 @@ def list_cached_pictures(
             url = entry.get("url")
             if not url:
                 continue
-            if entry.get("type") in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE, WEB_UNSPLASH_TYPE):
+            if entry.get("type") in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE, WEB_UNSPLASH_TYPE, WEB_FLICKR_TYPE):
                 kind = entry["type"]
                 try:
                     feed_stems = _read_feed_sidecar(_feed_sidecar_path(cache, url))
@@ -1686,6 +2035,7 @@ def refresh_web_sources(
     entries = profile.web_sources
     pixabay_key = str(getattr(profile, "pixabay_api_key", "") or "")
     unsplash_key = str(getattr(profile, "unsplash_api_key", "") or "")
+    flickr_key = str(getattr(profile, "flickr_api_key", "") or "")
     cache_dir = web_source_cache_dir(Path(working_directory))
     if fetch is not None:
         fetcher = fetch
@@ -1701,7 +2051,13 @@ def refresh_web_sources(
     results: list[WebSourceStatus] = []
     for entry in entries:
         url = entry["url"]
-        if entry["type"] in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE, WEB_UNSPLASH_TYPE):
+        if entry["type"] in (
+            WEB_FEED_TYPE,
+            WEB_WALLHAVEN_TYPE,
+            WEB_PIXABAY_TYPE,
+            WEB_UNSPLASH_TYPE,
+            WEB_FLICKR_TYPE,
+        ):
             if entry["type"] == WEB_FEED_TYPE:
                 results.append(
                     _refresh_feed_entry(
@@ -1745,7 +2101,7 @@ def refresh_web_sources(
                         api_key=pixabay_key,
                     )
                 )
-            else:  # WEB_UNSPLASH_TYPE
+            elif entry["type"] == WEB_UNSPLASH_TYPE:
                 results.append(
                     _refresh_unsplash_entry(
                         url,
@@ -1760,6 +2116,21 @@ def refresh_web_sources(
                         if fetch is not None
                         else _unsplash_listing_fetcher(unsplash_key, proxy=proxy),
                         api_key=unsplash_key,
+                    )
+                )
+            else:  # WEB_FLICKR_TYPE
+                results.append(
+                    _refresh_flickr_entry(
+                        url,
+                        cache_dir,
+                        dry_run=dry_run,
+                        force_refresh=force_refresh,
+                        current=current,
+                        refresh_window=refresh_window,
+                        cancelled=cancelled,
+                        fetcher=fetcher,
+                        feed_fetcher=feed_fetcher,
+                        api_key=flickr_key,
                     )
                 )
             continue
@@ -1811,7 +2182,7 @@ def _prune_web_source_cache(cache_dir: Path, entries: list[dict[str, str]]) -> N
     live_feed_stems = {
         web_source_stem(entry["url"])
         for entry in entries
-        if entry["type"] in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE, WEB_UNSPLASH_TYPE)
+        if entry["type"] in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE, WEB_UNSPLASH_TYPE, WEB_FLICKR_TYPE)
     }
     sidecar_paths = [
         path for path in all_entries if path.is_file() and _FEED_SIDECAR_RE.match(path.name)

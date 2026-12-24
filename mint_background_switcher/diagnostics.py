@@ -214,6 +214,7 @@ def _profiles_section() -> dict:
                 "post_switch_command": "set" if str(profile.post_switch_command or "").strip() else "not set",
                 "pixabay_api_key": "set" if str(profile.pixabay_api_key or "").strip() else "not set",
                 "unsplash_api_key": "set" if str(profile.unsplash_api_key or "").strip() else "not set",
+                "flickr_api_key": "set" if str(profile.flickr_api_key or "").strip() else "not set",
             }
         )
     return {"active_profile": cfg.active_profile, "profiles": profiles}
@@ -463,9 +464,11 @@ def render_report(report: dict) -> str:
             wallhavens = sum(1 for item in web if item.get("type") == "wallhaven")
             pixabay_searches = sum(1 for item in web if item.get("type") == "pixabay")
             unsplash_searches = sum(1 for item in web if item.get("type") == "unsplash")
+            flickr_searches = sum(1 for item in web if item.get("type") == "flickr")
             add(
                 f"  Web sources: {len(web)} ({feeds} feed(s), {wallhavens} Wallhaven search(es), "
-                f"{pixabay_searches} Pixabay search(es), {unsplash_searches} Unsplash search(es)), shown masked"
+                f"{pixabay_searches} Pixabay search(es), {unsplash_searches} Unsplash search(es), "
+                f"{flickr_searches} Flickr search(es)), shown masked"
             )
             for item in web:
                 if item.get("type") == "feed":
@@ -476,6 +479,8 @@ def render_report(report: dict) -> str:
                     kind = "Pixabay search"
                 elif item.get("type") == "unsplash":
                     kind = "Unsplash search"
+                elif item.get("type") == "flickr":
+                    kind = "Flickr search"
                 else:
                     kind = "image URL"
                 add(f"    - {item.get('masked_url', '?')} ({kind})")
@@ -484,6 +489,9 @@ def render_report(report: dict) -> str:
             )
             add(
                 f"  Unsplash API key: {entry.get('unsplash_api_key', 'not set')} (value never included)"
+            )
+            add(
+                f"  Flickr API key: {entry.get('flickr_api_key', 'not set')} (value never included)"
             )
             conditions = entry.get("conditions") or []
             add(f"  Conditions: {', '.join(conditions) or 'none'}")

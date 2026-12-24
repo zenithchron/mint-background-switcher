@@ -32,6 +32,7 @@ from .overlays import (
 from .paths import application_desktop_file, config_file, state_file, startup_guard_file, startup_log_file
 from .rescue import run_rescue
 from .sources import (
+    FLICKR_SORTS,
     PIXABAY_CATEGORIES,
     PIXABAY_ORDERS,
     PIXABAY_ORIENTATIONS,
@@ -53,6 +54,7 @@ from .service import (
     RestorableBackgroundMismatchError,
     ShuffleNotApplicableError,
     add_excluded_source_paths,
+    add_flickr_search,
     add_pixabay_search,
     add_unsplash_search,
     add_wallhaven_search,
@@ -72,6 +74,7 @@ from .service import (
     resume,
     run_loop,
     save_current_wallpaper,
+    set_flickr_api_key,
     set_pixabay_api_key,
     set_source_disabled,
     set_unsplash_api_key,
@@ -410,6 +413,38 @@ def build_parser() -> argparse.ArgumentParser:
         help="Clear the stored Unsplash API key",
     )
     ws_unsplash_key.add_argument("--profile")
+    ws_add_flickr = web_source_sub.add_parser(
+        "add-flickr",
+        help="Add a Flickr search (free API key via 'flickr-key KEY'); all filters are optional",
+    )
+    ws_add_flickr.add_argument(
+        "--q",
+        default="",
+        help="Search text (keyword search, e.g. 'landscape sunset'; at most 100 characters)",
+    )
+    ws_add_flickr.add_argument(
+        "--sort",
+        default="",
+        choices=[*FLICKR_SORTS],
+        help="Sort the listing (default: most recently posted)",
+    )
+    ws_add_flickr.add_argument("--profile")
+    ws_flickr_key = web_source_sub.add_parser(
+        "flickr-key",
+        help="Show, set, or clear the profile's free Flickr API key (the key value is never printed)",
+    )
+    ws_flickr_key.add_argument(
+        "key",
+        nargs="?",
+        default=None,
+        help="The Flickr API key to store (omit with --clear to show the current state)",
+    )
+    ws_flickr_key.add_argument(
+        "--clear",
+        action="store_true",
+        help="Clear the stored Flickr API key",
+    )
+    ws_flickr_key.add_argument("--profile")
     ws_remove = web_source_sub.add_parser("remove", help="Remove a web source URL from the profile")
     ws_remove.add_argument("url")
     ws_remove.add_argument("--profile")
@@ -826,6 +861,30 @@ def main(argv: list[str] | None = None) -> int:
                 print(
                     json.dumps(
                         {"profile": profile_name, "unsplash_api_key_set": key_set},
+                        indent=2,
+                        sort_keys=True,
+                    )
+                )
+                return 0
+            elif args.web_source_command == "add-flickr":
+                sources = add_flickr_search(
+                    args.profile,
+                    q=args.q,
+                    sort=args.sort,
+                )
+            elif args.web_source_command == "flickr-key":
+                if args.clear and args.key:
+                    raise ValueError("give either a key to store or --clear, not both")
+                if args.clear:
+                    set_flickr_api_key(args.profile, "")
+                elif args.key:
+                    set_flickr_api_key(args.profile, args.key)
+                key_set = bool(
+                    load_config(create=False).get_profile(args.profile).flickr_api_key
+                )
+                print(
+                    json.dumps(
+                        {"profile": profile_name, "flickr_api_key_set": key_set},
                         indent=2,
                         sort_keys=True,
                     )

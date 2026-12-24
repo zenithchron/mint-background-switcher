@@ -46,7 +46,7 @@ Initial provider order:
 1. RSS, Media RSS, and direct-image URLs.
 2. Immich.
 3. Pexels, Pixabay, Unsplash, and Wallhaven.
-4. Flickr, Dropbox, OneDrive, and SmugMug.
+4. Dropbox, OneDrive, and SmugMug.
 5. Last.fm and Vladstudio only if their value justifies their maintenance burden.
 
 Migrate the existing NASA and Wikimedia collection downloaders onto the shared provider/provenance foundation where practical.

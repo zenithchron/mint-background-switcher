@@ -57,6 +57,7 @@ from .config import (
     Profile,
     _coerce_pixabay_api_key,
     _coerce_unsplash_api_key,
+    _coerce_flickr_api_key,
     _source_match_key,
     load_config,
     parse_night_time,
@@ -88,6 +89,7 @@ from .service import (
     compute_shuffled_assignments,
 )
 from .sources import (
+    FLICKR_SORTS,
     MAX_WEB_SOURCES,
     PIXABAY_CATEGORIES,
     PIXABAY_ORDERS,
@@ -95,19 +97,23 @@ from .sources import (
     UNSPLASH_ORDERS,
     UNSPLASH_ORIENTATIONS,
     WEB_FEED_TYPE,
+    WEB_FLICKR_TYPE,
     WEB_PIXABAY_TYPE,
     WEB_SOURCE_TYPE,
     WEB_UNSPLASH_TYPE,
     WEB_WALLHAVEN_TYPE,
     CachedPicture,
     all_web_source_entries,
+    build_flickr_search_url,
     build_pixabay_search_url,
     build_unsplash_search_url,
     build_wallhaven_search_url,
+    flickr_search_field_errors,
     list_cached_pictures,
     normalize_web_proxy,
     pixabay_search_field_errors,
     unsplash_search_field_errors,
+    validate_flickr_url,
     validate_pixabay_url,
     validate_unsplash_url,
     validate_wallhaven_url,
@@ -163,6 +169,8 @@ def _web_source_display_type(kind: str) -> str:
         return "Pixabay"
     if kind == WEB_UNSPLASH_TYPE:
         return "Unsplash"
+    if kind == WEB_FLICKR_TYPE:
+        return "Flickr"
     return "Image URL"
 
 
@@ -189,6 +197,16 @@ WALLHAVEN_SORT_CHOICES = (
     ("Toplist", "toplist"),
     ("Random", "random"),
 )
+# Dialog label -> Flickr API ``sort`` value for the Add Flickr search
+# dialog. The mapping is module-level so tests can pin it: "Relevance"
+# must send the API's explicit ``relevance`` sort, not omit the parameter
+# (an omitted sort falls back to the API default, date-posted-desc).
+FLICKR_SORT_LABELS = {
+    "Relevance": "relevance",
+    "Recently posted": "date-posted-desc",
+    "Most interesting": "interestingness-desc",
+}
+
 LAYOUT_CHOICES = (
     "shared",
     "same",
@@ -706,6 +724,7 @@ class SettingsApp(tk.Tk):
         "post_switch_command_var",
         "pixabay_api_key_var",
         "unsplash_api_key_var",
+        "flickr_api_key_var",
         "desktop_var",
         "effect_var",
         "bar_color_var",
@@ -810,6 +829,7 @@ class SettingsApp(tk.Tk):
         self.post_switch_command_var = tk.StringVar()
         self.pixabay_api_key_var = tk.StringVar()
         self.unsplash_api_key_var = tk.StringVar()
+        self.flickr_api_key_var = tk.StringVar()
         self.desktop_var = tk.StringVar()
         self.effect_var = tk.StringVar()
         self.bar_color_var = tk.StringVar()
@@ -1155,7 +1175,7 @@ class SettingsApp(tk.Tk):
 
         web_frame = ttk.LabelFrame(
             self.sources_tab,
-            text="Web picture sources — direct image URLs, RSS/Atom feeds, Wallhaven, Pixabay and Unsplash searches (http/https), cached in the working folder",
+            text="Web picture sources — direct image URLs, RSS/Atom feeds, Wallhaven, Pixabay, Unsplash and Flickr searches (http/https), cached in the working folder",
         )
         web_frame.pack(fill=tk.X)
         self._web_sources_display: list[tuple[str, str]] = []
@@ -1215,24 +1235,35 @@ class SettingsApp(tk.Tk):
         self.web_cached_pictures_button.pack(side=tk.LEFT, padx=(2, 0))
         web_key_row = ttk.Frame(web_frame)
         web_key_row.pack(fill=tk.X)
-        # One row carries both keyed providers' rows (label + key entry +
-        # add button each): a second key row would push the pinned 944x668
-        # geometry over the Sources page's budget, and both keys live and
-        # clear on the same page anyway.
-        ttk.Label(web_key_row, text="Pixabay API key:").pack(side=tk.LEFT)
+        # One row carries all three keyed providers' groups (label + key
+        # entry + add button each): a second key row would push the pinned
+        # 944x668 geometry over the Sources page's budget, and all keys
+        # live and clear on the same page anyway. The labels stay short
+        # ("X key:") so the three groups keep the row inside the pinned
+        # 944 px width even under CI's wider font metrics; the dialogs and
+        # the help topic explain that each field holds the provider's free
+        # API key.
+        ttk.Label(web_key_row, text="Pixabay key:").pack(side=tk.LEFT)
         self.pixabay_api_key_entry = ttk.Entry(web_key_row, textvariable=self.pixabay_api_key_var, width=1)
         self.pixabay_api_key_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(2, 0))
         self.web_add_pixabay_button = ttk.Button(
             web_key_row, text="Pixabay", command=self._add_pixabay_search
         )
         self.web_add_pixabay_button.pack(side=tk.LEFT, padx=(2, 0))
-        ttk.Label(web_key_row, text="Unsplash API key:").pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Label(web_key_row, text="Unsplash key:").pack(side=tk.LEFT, padx=(8, 0))
         self.unsplash_api_key_entry = ttk.Entry(web_key_row, textvariable=self.unsplash_api_key_var, width=1)
         self.unsplash_api_key_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(2, 0))
         self.web_add_unsplash_button = ttk.Button(
             web_key_row, text="Unsplash", command=self._add_unsplash_search
         )
         self.web_add_unsplash_button.pack(side=tk.LEFT, padx=(2, 0))
+        ttk.Label(web_key_row, text="Flickr key:").pack(side=tk.LEFT, padx=(8, 0))
+        self.flickr_api_key_entry = ttk.Entry(web_key_row, textvariable=self.flickr_api_key_var, width=1)
+        self.flickr_api_key_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(2, 0))
+        self.web_add_flickr_button = ttk.Button(
+            web_key_row, text="Flickr", command=self._add_flickr_search
+        )
+        self.web_add_flickr_button.pack(side=tk.LEFT, padx=(2, 0))
 
         self.layout_scope_label = ttk.Label(
             self.layout_tab,
@@ -2448,6 +2479,7 @@ class SettingsApp(tk.Tk):
             self.web_url_entry.delete(0, tk.END)
             self.pixabay_api_key_var.set(profile.pixabay_api_key)
             self.unsplash_api_key_var.set(profile.unsplash_api_key)
+            self.flickr_api_key_var.set(profile.flickr_api_key)
         self._write_monitor_folders({monitor: list(paths) for monitor, paths in profile.monitor_folders.items()})
         self.overlay_title_var.set(profile.overlay_title)
         self.overlay_artist_var.set(profile.overlay_artist)
@@ -3008,6 +3040,10 @@ class SettingsApp(tk.Tk):
         unsplash_api_key = _coerce_unsplash_api_key(
             str(unsplash_api_key_var.get()) if unsplash_api_key_var is not None else ""
         )
+        flickr_api_key_var = vars(self).get("flickr_api_key_var")
+        flickr_api_key = _coerce_flickr_api_key(
+            str(flickr_api_key_var.get()) if flickr_api_key_var is not None else ""
+        )
         postcard_count = max(1, min(100, int(postcard_count_var.get()))) if postcard_count_var is not None else 4
         postcard_size = (
             max(0.0, min(1.0, float(postcard_size_var.get()))) if postcard_size_var is not None else 0.5
@@ -3130,6 +3166,11 @@ class SettingsApp(tk.Tk):
                         invalid_web_urls.append(str(candidate))
                         continue
                     entry_kind = WEB_UNSPLASH_TYPE
+                elif kind == WEB_FLICKR_TYPE:
+                    if validate_flickr_url(url) is None:
+                        invalid_web_urls.append(str(candidate))
+                        continue
+                    entry_kind = WEB_FLICKR_TYPE
                 elif kind == WEB_FEED_TYPE:
                     entry_kind = WEB_FEED_TYPE
                 else:
@@ -3249,6 +3290,7 @@ class SettingsApp(tk.Tk):
             post_switch_command=raw_post_switch_command,
             pixabay_api_key=pixabay_api_key,
             unsplash_api_key=unsplash_api_key,
+            flickr_api_key=flickr_api_key,
         )
 
     def _save_current(self, show_success: bool = True) -> bool:
@@ -3744,7 +3786,7 @@ class SettingsApp(tk.Tk):
         if len(existing) >= MAX_WEB_SOURCES:
             messagebox.showerror(
                 "Too many web sources",
-                f"A profile can list at most {MAX_WEB_SOURCES} web sources (image URLs, feeds, Wallhaven, Pixabay and Unsplash searches combined).",
+                f"A profile can list at most {MAX_WEB_SOURCES} web sources (image URLs, feeds, Wallhaven, Pixabay, Unsplash and Flickr searches combined).",
                 parent=self,
             )
             return
@@ -3848,7 +3890,7 @@ class SettingsApp(tk.Tk):
             messagebox.showerror(
                 "Too many web sources",
                 f"A profile can list at most {MAX_WEB_SOURCES} web sources "
-                "(image URLs, feeds, Wallhaven, Pixabay and Unsplash searches combined).",
+                "(image URLs, feeds, Wallhaven, Pixabay, Unsplash and Flickr searches combined).",
                 parent=self,
             )
             return
@@ -3984,7 +4026,7 @@ class SettingsApp(tk.Tk):
             messagebox.showerror(
                 "Too many web sources",
                 f"A profile can list at most {MAX_WEB_SOURCES} web sources "
-                "(image URLs, feeds, Wallhaven, Pixabay and Unsplash searches combined).",
+                "(image URLs, feeds, Wallhaven, Pixabay, Unsplash and Flickr searches combined).",
                 parent=self,
             )
             return
@@ -4109,7 +4151,7 @@ class SettingsApp(tk.Tk):
             messagebox.showerror(
                 "Too many web sources",
                 f"A profile can list at most {MAX_WEB_SOURCES} web sources "
-                "(image URLs, feeds, Wallhaven, Pixabay and Unsplash searches combined).",
+                "(image URLs, feeds, Wallhaven, Pixabay, Unsplash and Flickr searches combined).",
                 parent=self,
             )
             return
@@ -4118,6 +4160,108 @@ class SettingsApp(tk.Tk):
         self._refresh_unsaved_indicator()
         self._set_status(
             f"Added Unsplash search: {url} — choose Save Profile to keep this profile change."
+        )
+
+    def _choose_flickr_search_fields(self) -> dict[str, str] | None:
+        """Modal dialog to build one Flickr search; None when cancelled.
+
+        Returns the raw field values (search text, sort choice); the caller
+        validates them with the shared sources rules.
+        """
+        selected: dict[str, dict[str, str] | None] = {"value": None}
+
+        dialog = tk.Toplevel(self)
+        dialog.title("Add Flickr search")
+        dialog.transient(self)
+        dialog.resizable(False, False)
+
+        q_var = tk.StringVar()
+        # The default keeps the API's own default order (most recently
+        # posted); "Relevance" sends an explicit sort, so the default
+        # never silently changes what an empty search returns.
+        sort_var = tk.StringVar(value="Recently posted")
+
+        frame = ttk.Frame(dialog, padding=12)
+        frame.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(
+            frame,
+            text="Flickr search (free API key from flickr.com). Every filter is "
+            "optional; leave them empty for the default (most recent) pictures. "
+            "Flickr results are safe-for-work. The profile's API key is used when "
+            "the listing refreshes, and is never stored in the search URL.",
+        ).pack(anchor="w", pady=(0, 8))
+        ttk.Label(frame, text="Search text (keyword search; empty = any pictures):").pack(anchor="w")
+        q_entry = ttk.Entry(frame, textvariable=q_var, width=42)
+        q_entry.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(frame, text="Sort by:").pack(anchor="w")
+        ttk.Combobox(
+            frame,
+            textvariable=sort_var,
+            values=list(FLICKR_SORT_LABELS),
+            state="readonly",
+            width=30,
+        ).pack(fill=tk.X, pady=(0, 10))
+
+        def ok() -> None:
+            sort = FLICKR_SORT_LABELS.get(sort_var.get().strip(), "")
+            selected["value"] = {"q": q_var.get(), "sort": sort}
+            dialog.destroy()
+
+        def cancel() -> None:
+            selected["value"] = None
+            dialog.destroy()
+
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill=tk.X)
+        ttk.Button(buttons, text="Cancel", command=cancel).pack(side=tk.RIGHT, padx=(4, 0))
+        ttk.Button(buttons, text="Add", command=ok).pack(side=tk.RIGHT)
+        dialog.protocol("WM_DELETE_WINDOW", cancel)
+        dialog.grab_set()
+        q_entry.focus_set()
+        dialog.bind("<Return>", lambda _event: ok())
+        dialog.bind("<Escape>", lambda _event: cancel())
+        dialog.wait_window()
+        return selected["value"]
+
+    def _add_flickr_search(self) -> None:
+        if self._any_worker_busy():
+            return
+        if not str(self.flickr_api_key_var.get()).strip():
+            messagebox.showerror(
+                "Flickr API key missing",
+                "Store a free Flickr API key first (this page's Flickr key field, or: "
+                "mint-background-switcher web-source flickr-key KEY).",
+                parent=self,
+            )
+            return
+        params = self._choose_flickr_search_fields()
+        if params is None:
+            return
+        url = build_flickr_search_url(**params)
+        if url is None:
+            messagebox.showerror(
+                "Invalid Flickr search",
+                "\n".join(flickr_search_field_errors(**params)) or "Invalid search fields.",
+                parent=self,
+            )
+            return
+        existing = [entry_url for _kind, entry_url in self._web_source_entries()]
+        if url in existing:
+            self._set_status(f"That Flickr search is already listed: {url}")
+            return
+        if len(existing) >= MAX_WEB_SOURCES:
+            messagebox.showerror(
+                "Too many web sources",
+                f"A profile can list at most {MAX_WEB_SOURCES} web sources "
+                "(image URLs, feeds, Wallhaven, Pixabay, Unsplash and Flickr searches combined).",
+                parent=self,
+            )
+            return
+        self._web_sources_display.append((WEB_FLICKR_TYPE, url))
+        self._refresh_web_sources_view()
+        self._refresh_unsaved_indicator()
+        self._set_status(
+            f"Added Flickr search: {url} — choose Save Profile to keep this profile change."
         )
 
     def _remove_selected_web_source(self) -> None:
@@ -4176,7 +4320,7 @@ class SettingsApp(tk.Tk):
         if not profile.web_sources:
             self._set_status(
                 "This profile lists no web sources yet. Add direct image URLs, RSS/Atom feeds, "
-                "or Wallhaven, Pixabay and Unsplash searches, choose Save Profile, then Refresh Now."
+                "or Wallhaven, Pixabay, Unsplash and Flickr searches, choose Save Profile, then Refresh Now."
             )
             return
         self._web_refresh_cancel.clear()

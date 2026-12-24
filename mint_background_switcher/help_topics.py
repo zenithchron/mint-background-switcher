@@ -74,25 +74,31 @@ Sources page (per profile):
 - Excluded paths (Folder scanning): comma-separated absolute folders or
   files that are never scanned (up to 20 paths).
 - Web picture sources: direct image URLs, RSS/Atom feeds, Wallhaven,
-  Pixabay and Unsplash searches (up to 20 entries). Wallhaven searches use
-  the keyless public Wallhaven API — no account or API key — with optional
-  search text, a minimum resolution, a color list, and a sort order
-  (Wallhaven button on the Sources page; CLI: web-source add-wallhaven).
-  Pixabay searches use a free API key from pixabay.com, stored per profile
-  in the Pixabay/Unsplash API key row (CLI: web-source pixabay-key KEY);
-  the key is sent with each listing request and is never stored in the
-  search URL. Every Pixabay filter is optional: search text, orientation,
-  category, minimum width, and order (Pixabay button on the Sources page;
-  CLI: web-source add-pixabay). Unsplash searches use a free API key from
-  unsplash.com, stored in the same key row (CLI: web-source
-  unsplash-key KEY); the key travels as a request header and is never
-  stored in the search URL. Every Unsplash filter is optional: search
-  text, orientation, minimum width, and order (Unsplash button on the
-  Sources page; CLI: web-source add-unsplash). Pictures are downloaded
-  into the shared cache, refreshed at most every 24 hours, and then join
-  the pool exactly like local folders. Cached Pictures... browses the
-  cache; the Storage page can clear it. When a web proxy is set on the
-  Storage page, these downloads (and Public Collections) route through it.
+  Pixabay, Unsplash and Flickr searches (up to 20 entries). Wallhaven
+  searches use the keyless public Wallhaven API — no account or API key —
+  with optional search text, a minimum resolution, a color list, and a
+  sort order (Wallhaven button on the Sources page; CLI: web-source
+  add-wallhaven). Pixabay searches use a free API key from pixabay.com,
+  stored per profile in the Pixabay/Unsplash/Flickr API key row (CLI:
+  web-source pixabay-key KEY); the key is sent with each listing request
+  and is never stored in the search URL. Every Pixabay filter is
+  optional: search text, orientation, category, minimum width, and order
+  (Pixabay button on the Sources page; CLI: web-source add-pixabay).
+  Unsplash searches use a free API key from unsplash.com, stored in the
+  same key row (CLI: web-source unsplash-key KEY); the key travels as a
+  request header and is never stored in the search URL. Every Unsplash
+  filter is optional: search text, orientation, minimum width, and order
+  (Unsplash button on the Sources page; CLI: web-source add-unsplash).
+  Flickr searches use a free API key from flickr.com, also stored in that
+  key row (CLI: web-source flickr-key KEY); the key rides as a request
+  parameter and is never stored in the search URL, and unauthenticated
+  Flickr results are safe-for-work. Every Flickr filter is optional:
+  search text and sort order (Flickr button on the Sources page; CLI:
+  web-source add-flickr). Pictures are downloaded into the shared cache,
+  refreshed at most every 24 hours, and then join the pool exactly like
+  local folders. Cached Pictures... browses the cache; the Storage page
+  can clear it. When a web proxy is set on the Storage page, these
+  downloads (and Public Collections) route through it.
 
 Sources are always read-only: MBS never writes into your folders. A
 mounted folder that stops answering shows as Unresponsive; that profile

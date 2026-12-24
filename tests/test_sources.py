@@ -9,12 +9,15 @@ from PIL import Image
 
 from mint_background_switcher.config import Profile
 from mint_background_switcher.sources import (
+    FLICKR_MAX_IMAGES,
+    FLICKR_SEARCH_BASE,
     MAX_WEB_SOURCES,
     PIXABAY_MAX_IMAGES,
     PIXABAY_SEARCH_BASE,
     UNSPLASH_MAX_IMAGES,
     UNSPLASH_SEARCH_BASE,
     WEB_FEED_TYPE,
+    WEB_FLICKR_TYPE,
     WEB_PIXABAY_TYPE,
     WEB_UNSPLASH_TYPE,
     WEB_WALLHAVEN_TYPE,
@@ -22,17 +25,22 @@ from mint_background_switcher.sources import (
     WALLHAVEN_SEARCH_BASE,
     WebSourceCancelled,
     WebSourceFetchError,
+    build_flickr_search_url,
     build_pixabay_search_url,
     build_unsplash_search_url,
     build_wallhaven_search_url,
     coerce_web_sources,
     extract_feed_image_urls,
+    extract_flickr_image_urls,
     extract_pixabay_image_urls,
     extract_unsplash_image_urls,
     extract_wallhaven_image_urls,
+    flickr_listing_error,
+    flickr_search_field_errors,
     pixabay_search_field_errors,
     refresh_web_sources,
     unsplash_search_field_errors,
+    validate_flickr_url,
     validate_pixabay_url,
     validate_unsplash_url,
     validate_web_url,
@@ -59,13 +67,14 @@ def _feed_xml(items: list[str]) -> bytes:
     return f"<rss version=\"2.0\"><channel>{body}</channel></rss>".encode()
 
 
-def _profile_with(*entries: dict, pixabay_api_key: str = "", unsplash_api_key: str = "") -> Profile:
+def _profile_with(*entries: dict, pixabay_api_key: str = "", unsplash_api_key: str = "", flickr_api_key: str = "") -> Profile:
     return Profile(
         name="P",
         shared_folders=[],
         web_sources=list(entries),
         pixabay_api_key=pixabay_api_key,
         unsplash_api_key=unsplash_api_key,
+        flickr_api_key=flickr_api_key,
     )
 
 
@@ -1900,6 +1909,450 @@ def test_refresh_unsplash_raises_when_cancelled(tmp_path):
     with pytest.raises(WebSourceCancelled):
         refresh_web_sources(
             _profile_with({"type": WEB_UNSPLASH_TYPE, "url": search_url}, unsplash_api_key=UNSPLASH_KEY),
+            tmp_path,
+            fetch=fetcher,
+            now=1000.0,
+            cancelled=lambda: True,
+        )
+    assert fetcher.calls == []
+
+
+# ---------------------------------------------------------------------------
+# Flickr search sources
+# ---------------------------------------------------------------------------
+
+FLICKR_KEY = "flickrkey-0123456789"
+
+
+def _flickr_listing(photos: list[dict]) -> bytes:
+    """A JSONP-wrapped Flickr photos.search success document."""
+    return ("jsonFlickrApi(" + json.dumps({"stat": "ok", "photos": {"photo": photos}}) + ")").encode()
+
+
+def _flickr_fail_document(code: int, message: str) -> bytes:
+    """A JSONP-wrapped Flickr failure document (Flickr answers HTTP 200)."""
+    return ("jsonFlickrApi(" + json.dumps({"stat": "fail", "code": code, "message": message}) + ")").encode()
+
+
+def test_validate_flickr_url_only_accepts_the_search_endpoint():
+    assert validate_flickr_url(FLICKR_SEARCH_BASE) == FLICKR_SEARCH_BASE
+    # the same endpoint without its trailing slash canonicalizes to the base
+    assert validate_flickr_url("https://api.flickr.com/services/rest") == FLICKR_SEARCH_BASE
+    with_query = FLICKR_SEARCH_BASE + "?method=flickr.photos.search&text=landscape&per_page=10"
+    assert validate_flickr_url(with_query) == with_query
+    assert validate_flickr_url("http://api.flickr.com/services/rest/") is None
+    assert validate_flickr_url("https://www.flickr.com/services/rest/") is None
+    assert validate_flickr_url("https://api.flickr.com/services/") is None
+    assert validate_flickr_url("https://api.flickr.com/services/rest/extra") is None
+    assert validate_flickr_url("https://evil.example.com/services/rest/") is None
+    assert validate_flickr_url("not a url") is None
+    assert validate_flickr_url(None) is None
+    # a stored URL carrying the API key is not a search MBS can refresh
+    assert validate_flickr_url(FLICKR_SEARCH_BASE + f"?method=flickr.photos.search&api_key={FLICKR_KEY}") is None
+    # any other parameter a hand-edited entry might carry is dropped too
+    assert validate_flickr_url(FLICKR_SEARCH_BASE + "?method=flickr.photos.search&extras=url_l") is None
+    # a different method is not this search
+    assert validate_flickr_url(FLICKR_SEARCH_BASE + "?method=flickr.photos.getInfo&per_page=10") is None
+
+
+def test_flickr_search_field_errors_all_optional():
+    assert flickr_search_field_errors() == []
+    assert flickr_search_field_errors(q="", sort="") == []
+    for sort in ("relevance", "date-posted-desc", "interestingness-desc"):
+        assert flickr_search_field_errors(sort=sort) == []
+
+
+def test_flickr_search_field_errors_query_too_long():
+    errors = flickr_search_field_errors(q="x" * 101)
+    assert any("100 characters" in error for error in errors)
+    assert flickr_search_field_errors(q="x" * 100) == []
+
+
+def test_flickr_search_field_errors_unknown_sort():
+    assert flickr_search_field_errors(sort="oldest")
+    assert "Unknown sort choice." in flickr_search_field_errors(sort="oldest")
+
+
+def test_build_flickr_search_url_builds_query_from_fields():
+    # no filters: the bare listing (the API then returns its default order)
+    bare = build_flickr_search_url()
+    assert bare == FLICKR_SEARCH_BASE + "?method=flickr.photos.search&per_page=10"
+    assert validate_flickr_url(bare) == bare
+
+    url = build_flickr_search_url(q="landscape sunset", sort="interestingness-desc")
+    assert url == (
+        FLICKR_SEARCH_BASE
+        + "?method=flickr.photos.search&text=landscape+sunset&sort=interestingness-desc&per_page=10"
+    )
+    assert validate_flickr_url(url) == url
+    # the stored URL never carries the key
+    assert FLICKR_KEY not in (bare or "") and FLICKR_KEY not in (url or "")
+
+
+def test_build_flickr_search_url_invalid_fields_return_none():
+    assert build_flickr_search_url(q="x" * 101) is None
+    assert build_flickr_search_url(sort="oldest") is None
+
+
+def test_extract_flickr_image_urls_prefers_best_available_field():
+    listing = _flickr_listing(
+        [
+            {
+                "id": "1",
+                "url_o": "https://live.staticflickr.com/1/1-original.jpg",
+                "url_z": "https://live.staticflickr.com/1/1-1600.jpg",
+                "url_l": "https://live.staticflickr.com/1/1-1024.jpg",
+                "url_c": "https://live.staticflickr.com/1/1-800c.jpg",
+            },
+            {"id": "2", "url_z": "https://live.staticflickr.com/2/2-1600.jpg", "url_l": "https://live.staticflickr.com/2/2-1024.jpg"},
+            {"id": "3", "url_l": "https://live.staticflickr.com/3/3-1024.jpg"},
+        ]
+    )
+    assert extract_flickr_image_urls(listing) == [
+        "https://live.staticflickr.com/1/1-original.jpg",
+        "https://live.staticflickr.com/2/2-1600.jpg",
+        "https://live.staticflickr.com/3/3-1024.jpg",
+    ]
+
+
+def test_extract_flickr_image_urls_accepts_plain_json_and_single_photo_dict():
+    plain = json.dumps({"stat": "ok", "photos": {"photo": [{"url_l": "https://live.staticflickr.com/9/9.jpg"}]}}).encode()
+    assert extract_flickr_image_urls(plain) == ["https://live.staticflickr.com/9/9.jpg"]
+    # Flickr answers a one-photo result with a dict, not a list
+    single = json.dumps({"stat": "ok", "photos": {"photo": {"url_l": "https://live.staticflickr.com/8/8.jpg"}}}).encode()
+    assert extract_flickr_image_urls(single) == ["https://live.staticflickr.com/8/8.jpg"]
+
+
+def test_extract_flickr_image_urls_dedupes_and_bounds_limit():
+    a = {"url_l": "https://live.staticflickr.com/dup/dup.jpg"}
+    listing = _flickr_listing([a, dict(a)] + [{"url_l": f"https://live.staticflickr.com/e{i}/e{i}.jpg"} for i in range(20)])
+    urls = extract_flickr_image_urls(listing)
+    assert len(urls) == FLICKR_MAX_IMAGES
+    assert urls[0] == "https://live.staticflickr.com/dup/dup.jpg"
+    assert len(set(urls)) == len(urls)
+
+
+def test_extract_flickr_image_urls_malformed_or_empty_listing():
+    assert extract_flickr_image_urls(b"") == []
+    assert extract_flickr_image_urls(b"{not json") == []
+    assert extract_flickr_image_urls(b"[1, 2, 3]") == []
+    assert extract_flickr_image_urls(json.dumps({"stat": "ok", "total": 0}).encode()) == []
+    assert extract_flickr_image_urls(json.dumps({"stat": "ok", "photos": "nope"}).encode()) == []
+    assert extract_flickr_image_urls(json.dumps({"stat": "ok", "photos": {"photo": [1, "x", None]}}).encode()) == []
+    # a stat: fail document lists no pictures
+    assert extract_flickr_image_urls(_flickr_fail_document(100, "Invalid API Key")) == []
+    # photos without a usable http(s) image URL are skipped
+    listing = _flickr_listing(
+        [{"url_l": "ftp://flickr.com/x.jpg"}, {"url_o": 5}, {"id": "https://flickr.com/photos/1"}]
+    )
+    assert extract_flickr_image_urls(listing) == []
+
+
+def test_flickr_listing_error_maps_fail_codes():
+    assert flickr_listing_error(json.dumps({"stat": "ok", "photos": {}}).encode()) is None
+    assert "rejected the API key" in (flickr_listing_error(_flickr_fail_document(100, "Invalid API Key")) or "")
+    assert "rate limit" in (flickr_listing_error(_flickr_fail_document(101, "Request limits exceeded")) or "")
+    assert "temporarily unavailable" in (flickr_listing_error(_flickr_fail_document(3, "Service not available")) or "")
+    unknown = flickr_listing_error(_flickr_fail_document(9999, "Something unusual"))
+    assert unknown is not None
+    assert "code 9999" in unknown and "Something unusual" in unknown
+    # the friendly message never carries the request URL or the key
+    for document in (
+        _flickr_fail_document(100, f"Invalid API Key (api_key={FLICKR_KEY})"),
+        _flickr_fail_document(101, "limit"),
+    ):
+        assert FLICKR_KEY not in (flickr_listing_error(document) or "")
+
+
+def test_flickr_listing_error_maps_numeric_string_codes():
+    # a proxied or hand-built fail document may carry the code as a string
+    document = json.dumps({"stat": "fail", "code": "100", "message": "Invalid API Key"}).encode()
+    assert "rejected the API key" in (flickr_listing_error(document) or "")
+    unknown = flickr_listing_error(json.dumps({"stat": "fail", "code": "nope", "message": "odd"}).encode())
+    assert unknown is not None
+    assert "odd" in unknown
+
+
+def test_coerce_web_sources_keeps_flickr_type_and_drops_keyed_url():
+    search = FLICKR_SEARCH_BASE + "?method=flickr.photos.search&text=landscape&per_page=10"
+    entries = coerce_web_sources(
+        [
+            {"type": WEB_FLICKR_TYPE, "url": search},
+            # a flickr-typed entry pointing anywhere else is dropped
+            {"type": WEB_FLICKR_TYPE, "url": "https://evil.example.com/services/rest/"},
+            # a stored URL carrying the API key is dropped, never fetched
+            {"type": WEB_FLICKR_TYPE, "url": FLICKR_SEARCH_BASE + f"?method=flickr.photos.search&api_key={FLICKR_KEY}"},
+            # the same search URL de-dupes against the kept entry (first wins)
+            {"url": search},
+        ]
+    )
+    assert entries == [{"type": WEB_FLICKR_TYPE, "url": search}]
+
+
+def test_web_source_cached_count_flickr_counts_sidecar_listed_pictures(tmp_path):
+    cache_dir = web_source_cache_dir(tmp_path)
+    search_url = FLICKR_SEARCH_BASE + "?method=flickr.photos.search&text=landscape&per_page=10"
+    img_a = "https://live.staticflickr.com/1/1.jpg"
+    img_b = "https://live.staticflickr.com/2/2.jpg"
+    entry = {"type": WEB_FLICKR_TYPE, "url": search_url}
+    assert web_source_cached_count(cache_dir, entry) == 0
+    cache_dir.mkdir(parents=True)
+    (cache_dir / feed_stem_sidecar_name(search_url)).write_text(
+        json.dumps([web_source_stem(img_a), web_source_stem(img_b)]), encoding="utf-8"
+    )
+    (cache_dir / (web_source_stem(img_a) + ".png")).write_bytes(_png_bytes())
+    assert web_source_cached_count(cache_dir, entry) == 1
+    (cache_dir / (web_source_stem(img_b) + ".png")).write_bytes(_png_bytes())
+    assert web_source_cached_count(cache_dir, entry) == 2
+
+
+def test_refresh_flickr_appends_key_to_listing_request_not_stored_url(tmp_path):
+    search_url = FLICKR_SEARCH_BASE + "?method=flickr.photos.search&text=landscape&per_page=10"
+    listing_url = (
+        FLICKR_SEARCH_BASE
+        + "?method=flickr.photos.search&text=landscape&per_page=10"
+        + f"&api_key={FLICKR_KEY}&format=json&extras=url_o%2Curl_z%2Curl_l%2Curl_c"
+    )
+    img_a = "https://live.staticflickr.com/1/1.jpg"
+    fetcher = _FakeFetcher(**{listing_url: _flickr_listing([{"url_l": img_a}]), img_a: _png_bytes()})
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_FLICKR_TYPE, "url": search_url}, flickr_api_key=FLICKR_KEY),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["refreshed"]
+    # the key rides on the listing request only; the stored URL is keyless
+    assert fetcher.calls == [listing_url, img_a]
+    assert FLICKR_KEY not in search_url
+    cache_dir = web_source_cache_dir(tmp_path)
+    names = sorted(p.name for p in cache_dir.iterdir())
+    assert names == sorted(
+        [web_source_stem(img_a) + ".png", feed_stem_sidecar_name(search_url)]
+    )
+
+
+def test_refresh_flickr_within_window_is_cached_without_fetching(tmp_path):
+    search_url = FLICKR_SEARCH_BASE + "?method=flickr.photos.search&per_page=10"
+    listing_url = (
+        FLICKR_SEARCH_BASE
+        + f"?method=flickr.photos.search&per_page=10&api_key={FLICKR_KEY}&format=json&extras=url_o%2Curl_z%2Curl_l%2Curl_c"
+    )
+    img_a = "https://live.staticflickr.com/1/1.jpg"
+    fetcher = _FakeFetcher(**{listing_url: _flickr_listing([{"url_l": img_a}]), img_a: _png_bytes()})
+    profile = _profile_with({"type": WEB_FLICKR_TYPE, "url": search_url}, flickr_api_key=FLICKR_KEY)
+    refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    assert fetcher.calls == [listing_url, img_a]
+
+    statuses = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0 + 3600.0)
+    assert [s.status for s in statuses] == ["cached"]
+    assert "1 image(s) cached" in statuses[0].detail
+    assert fetcher.calls == [listing_url, img_a]  # no re-fetch inside the window
+
+
+def test_refresh_flickr_missing_key_fails_without_fetching(tmp_path):
+    search_url = FLICKR_SEARCH_BASE + "?method=flickr.photos.search&text=landscape&per_page=10"
+    fetcher = _FakeFetcher()
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_FLICKR_TYPE, "url": search_url}), tmp_path, fetch=fetcher, now=1000.0
+    )
+    assert [s.status for s in statuses] == ["failed"]
+    assert "no Flickr API key set" in statuses[0].detail
+    assert fetcher.calls == []
+    assert not web_source_cache_dir(tmp_path).exists()
+
+
+def test_refresh_flickr_key_removed_keeps_stale_images(tmp_path):
+    search_url = FLICKR_SEARCH_BASE + "?method=flickr.photos.search&text=landscape&per_page=10"
+    listing_url = (
+        FLICKR_SEARCH_BASE
+        + f"?method=flickr.photos.search&text=landscape&per_page=10&api_key={FLICKR_KEY}&format=json&extras=url_o%2Curl_z%2Curl_l%2Curl_c"
+    )
+    img_a = "https://live.staticflickr.com/1/1.jpg"
+    fetcher = _FakeFetcher(**{listing_url: _flickr_listing([{"url_l": img_a}]), img_a: _png_bytes()})
+    with_key = _profile_with({"type": WEB_FLICKR_TYPE, "url": search_url}, flickr_api_key=FLICKR_KEY)
+    first = refresh_web_sources(with_key, tmp_path, fetch=fetcher, now=1000.0)
+    assert first[0].status == "refreshed"
+    cache_dir = web_source_cache_dir(tmp_path)
+    assert (cache_dir / (web_source_stem(img_a) + ".png")).is_file()
+
+    # the profile lost its key: cached copies survive, nothing is fetched
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_FLICKR_TYPE, "url": search_url}),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0 + 90_000.0,
+        force_refresh=True,
+    )
+    assert [s.status for s in statuses] == ["stale-kept"]
+    assert "no Flickr API key set" in statuses[0].detail
+    assert "cached copies kept" in statuses[0].detail
+    assert (cache_dir / (web_source_stem(img_a) + ".png")).is_file()
+
+
+def test_refresh_flickr_rejected_request_reports_rejection(tmp_path):
+    search_url = FLICKR_SEARCH_BASE + "?method=flickr.photos.search&text=landscape&per_page=10"
+    listing_url = (
+        FLICKR_SEARCH_BASE
+        + f"?method=flickr.photos.search&text=landscape&per_page=10&api_key={FLICKR_KEY}&format=json&extras=url_o%2Curl_z%2Curl_l%2Curl_c"
+    )
+    fetcher = _FakeFetcher(**{listing_url: WebSourceFetchError("HTTP Error 400: Bad Request")})
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_FLICKR_TYPE, "url": search_url}, flickr_api_key=FLICKR_KEY),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["failed"]
+    assert "Flickr rejected the request (HTTP 400)" in statuses[0].detail
+
+
+def test_refresh_flickr_fail_document_reports_error_without_url_or_key(tmp_path):
+    # Flickr answers most API failures with HTTP 200 and a stat: fail
+    # document; the friendly message must not echo the request URL (which
+    # carries the key)
+    search_url = FLICKR_SEARCH_BASE + "?method=flickr.photos.search&text=landscape&per_page=10"
+    listing_url = (
+        FLICKR_SEARCH_BASE
+        + f"?method=flickr.photos.search&text=landscape&per_page=10&api_key={FLICKR_KEY}&format=json&extras=url_o%2Curl_z%2Curl_l%2Curl_c"
+    )
+    fetcher = _FakeFetcher(**{listing_url: _flickr_fail_document(100, "Invalid API Key (Key has invalid format)")})
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_FLICKR_TYPE, "url": search_url}, flickr_api_key=FLICKR_KEY),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["failed"]
+    assert "rejected the API key" in statuses[0].detail
+    assert FLICKR_KEY not in statuses[0].detail
+    assert "api_key" not in statuses[0].detail
+    assert listing_url not in statuses[0].detail
+
+
+def test_refresh_flickr_fetch_failure_detail_never_contains_the_api_key(tmp_path):
+    # The real _fetch_url wraps every failure as
+    # WebSourceFetchError(f"{reason} ({full request URL})"). For Flickr the
+    # request URL carries the profile's key, so the status detail must be
+    # rewritten to the stored keyless search URL.
+    search_url = FLICKR_SEARCH_BASE + "?method=flickr.photos.search&text=landscape&per_page=10"
+    listing_url = (
+        FLICKR_SEARCH_BASE
+        + f"?method=flickr.photos.search&text=landscape&per_page=10&api_key={FLICKR_KEY}&format=json&extras=url_o%2Curl_z%2Curl_l%2Curl_c"
+    )
+    fetcher = _FakeFetcher(
+        **{
+            listing_url: WebSourceFetchError(
+                f"<urlopen error [Errno -3] Temporary failure in name resolution> ({listing_url})"
+            )
+        }
+    )
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_FLICKR_TYPE, "url": search_url}, flickr_api_key=FLICKR_KEY),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["failed"]
+    assert FLICKR_KEY not in statuses[0].detail
+    assert "api_key" not in statuses[0].detail
+    assert search_url in statuses[0].detail
+    assert "Temporary failure in name resolution" in statuses[0].detail
+
+
+def test_refresh_flickr_prunes_images_dropped_from_search(tmp_path):
+    search_url = FLICKR_SEARCH_BASE + "?method=flickr.photos.search&text=landscape&per_page=10"
+    listing_url = (
+        FLICKR_SEARCH_BASE
+        + f"?method=flickr.photos.search&text=landscape&per_page=10&api_key={FLICKR_KEY}&format=json&extras=url_o%2Curl_z%2Curl_l%2Curl_c"
+    )
+    img_a = "https://live.staticflickr.com/1/1.jpg"
+    img_b = "https://live.staticflickr.com/2/2.jpg"
+    fetcher = _FakeFetcher(
+        **{listing_url: _flickr_listing([{"url_l": img_a}, {"url_l": img_b}]), img_a: _png_bytes(), img_b: _png_bytes()}
+    )
+    profile = _profile_with({"type": WEB_FLICKR_TYPE, "url": search_url}, flickr_api_key=FLICKR_KEY)
+    refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    cache_dir = web_source_cache_dir(tmp_path)
+    assert (cache_dir / (web_source_stem(img_b) + ".png")).is_file()
+
+    # the search now only lists img_a; img_b's cache file is pruned
+    fetcher.by_url[listing_url] = _flickr_listing([{"url_l": img_a}])
+    statuses = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0 + 90_000.0, force_refresh=True)
+    assert [s.status for s in statuses] == ["refreshed"]
+    assert not (cache_dir / (web_source_stem(img_b) + ".png")).is_file()
+    assert (cache_dir / (web_source_stem(img_a) + ".png")).is_file()
+
+
+def test_refresh_flickr_removed_from_profile_prunes_sidecar_and_images(tmp_path):
+    search_url = FLICKR_SEARCH_BASE + "?method=flickr.photos.search&text=landscape&per_page=10"
+    listing_url = (
+        FLICKR_SEARCH_BASE
+        + f"?method=flickr.photos.search&text=landscape&per_page=10&api_key={FLICKR_KEY}&format=json&extras=url_o%2Curl_z%2Curl_l%2Curl_c"
+    )
+    img_a = "https://live.staticflickr.com/1/1.jpg"
+    fetcher = _FakeFetcher(**{listing_url: _flickr_listing([{"url_l": img_a}]), img_a: _png_bytes()})
+    profile = _profile_with({"type": WEB_FLICKR_TYPE, "url": search_url}, flickr_api_key=FLICKR_KEY)
+    refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    cache_dir = web_source_cache_dir(tmp_path)
+    assert (cache_dir / feed_stem_sidecar_name(search_url)).is_file()
+
+    # profile no longer lists the search: a subsequent refresh prunes its files
+    statuses = refresh_web_sources(_profile_with(flickr_api_key=FLICKR_KEY), tmp_path, fetch=fetcher, now=1000.0)
+    assert statuses == []
+    assert not (cache_dir / feed_stem_sidecar_name(search_url)).is_file()
+    assert not (cache_dir / (web_source_stem(img_a) + ".png")).is_file()
+
+
+def test_refresh_flickr_offline_keeps_stale_images(tmp_path):
+    search_url = FLICKR_SEARCH_BASE + "?method=flickr.photos.search&text=landscape&per_page=10"
+    listing_url = (
+        FLICKR_SEARCH_BASE
+        + f"?method=flickr.photos.search&text=landscape&per_page=10&api_key={FLICKR_KEY}&format=json&extras=url_o%2Curl_z%2Curl_l%2Curl_c"
+    )
+    img_a = "https://live.staticflickr.com/1/1.jpg"
+    fetcher = _FakeFetcher(**{listing_url: _flickr_listing([{"url_l": img_a}]), img_a: _png_bytes()})
+    profile = _profile_with({"type": WEB_FLICKR_TYPE, "url": search_url}, flickr_api_key=FLICKR_KEY)
+    first = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    assert first[0].status == "refreshed"
+
+    fetcher.by_url[listing_url] = WebSourceFetchError("connection timed out")
+    statuses = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0 + 90_000.0, force_refresh=True)
+    assert [s.status for s in statuses] == ["stale-kept"]
+    assert "connection timed out" in statuses[0].detail
+    cache_dir = web_source_cache_dir(tmp_path)
+    assert (cache_dir / (web_source_stem(img_a) + ".png")).is_file()
+
+
+def test_refresh_flickr_dry_run_never_fetches(tmp_path):
+    search_url = FLICKR_SEARCH_BASE + "?method=flickr.photos.search&text=landscape&per_page=10"
+    listing_url = (
+        FLICKR_SEARCH_BASE
+        + f"?method=flickr.photos.search&text=landscape&per_page=10&api_key={FLICKR_KEY}&format=json&extras=url_o%2Curl_z%2Curl_l%2Curl_c"
+    )
+    img_a = "https://live.staticflickr.com/1/1.jpg"
+    fetcher = _FakeFetcher(**{listing_url: _flickr_listing([{"url_l": img_a}]), img_a: _png_bytes()})
+    profile = _profile_with({"type": WEB_FLICKR_TYPE, "url": search_url}, flickr_api_key=FLICKR_KEY)
+
+    # no cache yet: a dry run reports skipped and fetches nothing
+    statuses = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0, dry_run=True)
+    assert [s.status for s in statuses] == ["skipped"]
+    assert fetcher.calls == []
+    assert not web_source_cache_dir(tmp_path).exists()
+
+    # after a real refresh, the dry run reports the cached copy
+    refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    statuses = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0 + 90_000.0, dry_run=True)
+    assert [s.status for s in statuses] == ["cached"]
+    assert "1 image(s) cached" in statuses[0].detail
+
+
+def test_refresh_flickr_raises_when_cancelled(tmp_path):
+    search_url = FLICKR_SEARCH_BASE
+    fetcher = _FakeFetcher()
+    with pytest.raises(WebSourceCancelled):
+        refresh_web_sources(
+            _profile_with({"type": WEB_FLICKR_TYPE, "url": search_url}, flickr_api_key=FLICKR_KEY),
             tmp_path,
             fetch=fetcher,
             now=1000.0,

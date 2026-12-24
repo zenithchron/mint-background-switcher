@@ -31,6 +31,7 @@ from .config import (
     Profile,
     _coerce_pixabay_api_key,
     _coerce_unsplash_api_key,
+    _coerce_flickr_api_key,
     config_file,
     in_night_window,
     load_config,
@@ -64,15 +65,18 @@ from .run_conditions import active_run_conditions
 from .sources import (
     MAX_WEB_SOURCES,
     WEB_FEED_TYPE,
+    WEB_FLICKR_TYPE,
     WEB_PIXABAY_TYPE,
     WEB_SOURCE_TYPE,
     WEB_UNSPLASH_TYPE,
     WEB_WALLHAVEN_TYPE,
     WebSourceCancelled,
     WebSourceStatus,
+    build_flickr_search_url,
     build_pixabay_search_url,
     build_unsplash_search_url,
     build_wallhaven_search_url,
+    flickr_search_field_errors,
     normalize_web_proxy,
     pixabay_search_field_errors,
     refresh_web_sources,
@@ -588,6 +592,45 @@ def set_unsplash_api_key(profile_name: str | None, raw_key: str) -> str:
 
     def _set(profile: Profile) -> str:
         profile.unsplash_api_key = saved
+        return saved
+
+    return _mutate_profile(profile_name, _set)
+
+
+def add_flickr_search(profile_name: str | None, q: str = "", sort: str = "") -> list[dict[str, str]]:
+    """Add one Flickr search (free API key on the profile) to a profile.
+
+    The stored URL never carries the API key: it is appended to the listing
+    request from the profile's ``flickr_api_key`` at refresh time.
+    """
+    url = build_flickr_search_url(q=q, sort=sort)
+    if url is None:
+        raise ValueError(
+            "; ".join(flickr_search_field_errors(q, sort)) or "not a valid Flickr search"
+        )
+
+    def _add(profile: Profile) -> list[dict[str, str]]:
+        for entry in profile.web_sources:
+            if entry["url"] == url:
+                raise ValueError(f"already listed: {url}")
+        if len(profile.web_sources) >= MAX_WEB_SOURCES:
+            raise ValueError(f"a profile can list at most {MAX_WEB_SOURCES} web sources")
+        profile.web_sources = [*profile.web_sources, {"type": WEB_FLICKR_TYPE, "url": url}]
+        return [dict(entry) for entry in profile.web_sources]
+
+    return _mutate_profile(profile_name, _add)
+
+
+def set_flickr_api_key(profile_name: str | None, raw_key: str) -> str:
+    """Store the profile's Flickr API key ("" clears it).
+
+    Returns the coerced key that was saved ("" when cleared or unusable).
+    The key is never echoed by CLI output.
+    """
+    saved = _coerce_flickr_api_key(raw_key)
+
+    def _set(profile: Profile) -> str:
+        profile.flickr_api_key = saved
         return saved
 
     return _mutate_profile(profile_name, _set)
