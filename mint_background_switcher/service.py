@@ -32,6 +32,7 @@ from .config import (
     _coerce_pixabay_api_key,
     _coerce_unsplash_api_key,
     _coerce_flickr_api_key,
+    _coerce_immich_api_key,
     config_file,
     in_night_window,
     load_config,
@@ -66,6 +67,7 @@ from .sources import (
     MAX_WEB_SOURCES,
     WEB_FEED_TYPE,
     WEB_FLICKR_TYPE,
+    WEB_IMMICH_TYPE,
     WEB_PIXABAY_TYPE,
     WEB_SOURCE_TYPE,
     WEB_UNSPLASH_TYPE,
@@ -73,10 +75,12 @@ from .sources import (
     WebSourceCancelled,
     WebSourceStatus,
     build_flickr_search_url,
+    build_immich_search_url,
     build_pixabay_search_url,
     build_unsplash_search_url,
     build_wallhaven_search_url,
     flickr_search_field_errors,
+    immich_search_field_errors,
     normalize_web_proxy,
     pixabay_search_field_errors,
     refresh_web_sources,
@@ -631,6 +635,54 @@ def set_flickr_api_key(profile_name: str | None, raw_key: str) -> str:
 
     def _set(profile: Profile) -> str:
         profile.flickr_api_key = saved
+        return saved
+
+    return _mutate_profile(profile_name, _set)
+
+
+def add_immich_search(
+    profile_name: str | None,
+    server: str = "",
+    order: str = "desc",
+    favorites: bool = False,
+) -> list[dict[str, str]]:
+    """Add one Immich search (per-profile API key) to a profile.
+
+    ``server`` is the Immich server address (for example
+    ``http://localhost:2283``); the fixed ``/api/search/metadata`` endpoint
+    is appended. The stored URL never carries the API key: it is sent as an
+    ``x-api-key`` header from the profile's ``immich_api_key`` at refresh
+    time.
+    """
+    url = build_immich_search_url(server, order=order, favorites=favorites)
+    if url is None:
+        raise ValueError(
+            "; ".join(immich_search_field_errors(server, order, favorites))
+            or "not a valid Immich search"
+        )
+
+    def _add(profile: Profile) -> list[dict[str, str]]:
+        for entry in profile.web_sources:
+            if entry["url"] == url:
+                raise ValueError(f"already listed: {url}")
+        if len(profile.web_sources) >= MAX_WEB_SOURCES:
+            raise ValueError(f"a profile can list at most {MAX_WEB_SOURCES} web sources")
+        profile.web_sources = [*profile.web_sources, {"type": WEB_IMMICH_TYPE, "url": url}]
+        return [dict(entry) for entry in profile.web_sources]
+
+    return _mutate_profile(profile_name, _add)
+
+
+def set_immich_api_key(profile_name: str | None, raw_key: str) -> str:
+    """Store the profile's Immich API key ("" clears it).
+
+    Returns the coerced key that was saved ("" when cleared or unusable).
+    The key is never echoed by CLI output.
+    """
+    saved = _coerce_immich_api_key(raw_key)
+
+    def _set(profile: Profile) -> str:
+        profile.immich_api_key = saved
         return saved
 
     return _mutate_profile(profile_name, _set)

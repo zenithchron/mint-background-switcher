@@ -358,6 +358,10 @@ def test_profile_context_stays_visible_on_every_settings_page(monkeypatch, tmp_p
                 app.web_add_pixabay_button,
                 app.unsplash_api_key_entry,
                 app.web_add_unsplash_button,
+                app.flickr_api_key_entry,
+                app.web_add_flickr_button,
+                app.immich_api_key_entry,
+                app.web_add_immich_button,
             ),
             str(app.layout_tab): (app.layout_scope_label, app.effect_menu, app.bar_color_menu, app.fit_mode_menu),
             str(app.overlays_tab): (
@@ -3089,6 +3093,14 @@ def _assert_web_row_controls(app):
         app.web_refresh_button,
         app.web_reveal_button,
         app.web_cached_pictures_button,
+        app.pixabay_api_key_entry,
+        app.web_add_pixabay_button,
+        app.unsplash_api_key_entry,
+        app.web_add_unsplash_button,
+        app.flickr_api_key_entry,
+        app.web_add_flickr_button,
+        app.immich_api_key_entry,
+        app.web_add_immich_button,
     ):
         assert is_descendant(control, app.sources_tab)
         assert control.winfo_ismapped()
@@ -3729,6 +3741,147 @@ def test_settings_flickr_key_row_round_trip(monkeypatch, tmp_path):
         app.flickr_api_key_var.set("")
         assert app._save_current() is True
         assert settings_ui.load_config().get_profile("Default").flickr_api_key == ""
+    finally:
+        app.destroy()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_settings_add_immich_button_adds_entry_and_persists(monkeypatch, tmp_path):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    monkeypatch.setattr(settings_ui.messagebox, "showinfo", lambda *_args, **_kwargs: None)
+    app = settings_ui.SettingsApp()
+
+    chosen = [{"server_url": "http://localhost:2283", "order": "desc", "favorites": False}]
+    monkeypatch.setattr(app, "_choose_immich_search_fields", lambda: chosen.pop(0))
+
+    try:
+        app.update_idletasks()
+        app.update()
+        app.notebook.select(app.sources_tab)
+        app.update()
+
+        # with a key stored, the dialog fields flow into a typed row
+        app.immich_api_key_var.set("immichkey-123")
+        app.web_add_immich_button.invoke()
+        app.update()
+        expected_url = "http://localhost:2283/api/search/metadata"
+        assert _web_source_rows(app) == [["Immich", expected_url, "Default", "Not cached yet"]]
+
+        assert app._save_current() is True
+        saved = settings_ui.load_config().get_profile("Default")
+        assert saved.web_sources == [{"type": "immich", "url": expected_url}]
+        assert saved.immich_api_key == "immichkey-123"
+        # the stored URL never carries the key
+        assert "immichkey-123" not in expected_url and "x-api-key" not in expected_url
+
+        # Reloading the profile shows the same typed row and the stored key again.
+        app._load_profile("Default")
+        assert _web_source_rows(app) == [["Immich", expected_url, "Default", "Not cached yet"]]
+        assert app.immich_api_key_var.get() == "immichkey-123"
+    finally:
+        app.destroy()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_settings_add_immich_requires_key_and_reports_errors(monkeypatch, tmp_path):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    monkeypatch.setattr(settings_ui.messagebox, "showinfo", lambda *_args, **_kwargs: None)
+    errors = []
+    monkeypatch.setattr(settings_ui.messagebox, "showerror", lambda title, message, **_kw: errors.append((title, message)))
+    app = settings_ui.SettingsApp()
+
+    try:
+        app.update_idletasks()
+        app.update()
+        app.notebook.select(app.sources_tab)
+        app.update()
+
+        # without a stored key the button points at the key row and adds nothing
+        monkeypatch.setattr(
+            app, "_choose_immich_search_fields", lambda: {"server_url": "http://localhost:2283", "order": "desc", "favorites": False}
+        )
+        app.web_add_immich_button.invoke()
+        app.update()
+        assert errors and errors[-1][0] == "Immich API key missing"
+        assert _web_source_rows(app) == []
+
+        # with a key: cancellation (None) leaves the list untouched
+        app.immich_api_key_var.set("immichkey-123")
+        monkeypatch.setattr(app, "_choose_immich_search_fields", lambda: None)
+        app.web_add_immich_button.invoke()
+        app.update()
+        assert _web_source_rows(app) == []
+
+        # invalid fields surface a dialog error and leave the list untouched
+        monkeypatch.setattr(
+            app, "_choose_immich_search_fields", lambda: {"server_url": "http://localhost:2283/api/search/metadata", "order": "desc", "favorites": False}
+        )
+        app.web_add_immich_button.invoke()
+        app.update()
+        assert errors and errors[-1][0] == "Invalid Immich search"
+        assert "/api/search/metadata" in errors[-1][1]
+        assert _web_source_rows(app) == []
+
+        # a valid add, then the same search again: duplicate is reported as status, not a row
+        monkeypatch.setattr(
+            app,
+            "_choose_immich_search_fields",
+            lambda: {"server_url": "http://photos.library.example.lan:2283/immich", "order": "asc", "favorites": True},
+        )
+        app.web_add_immich_button.invoke()
+        app.update()
+        search_url = "http://photos.library.example.lan:2283/immich/api/search/metadata?order=asc&favorites=1"
+        assert _web_source_rows(app) == [["Immich", search_url, "Default", "Not cached yet"]]
+
+        app.web_add_immich_button.invoke()
+        app.update()
+        # the full duplicate message is longer than the status line's bound,
+        # so it is elided — the prefix must still identify the search
+        status = app.status_var.get()
+        assert status.startswith("That Immich search is already listed:")
+        assert status.endswith("…")
+        assert len(status) <= settings_ui.STATUS_TEXT_LIMIT
+        assert len(app.web_sources_tree.get_children()) == 1
+    finally:
+        app.destroy()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_settings_immich_key_row_round_trip(monkeypatch, tmp_path):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    monkeypatch.setattr(settings_ui.messagebox, "showinfo", lambda *_args, **_kwargs: None)
+    app = settings_ui.SettingsApp()
+
+    try:
+        app.update_idletasks()
+        app.update()
+        app.notebook.select(app.sources_tab)
+        app.update()
+
+        assert app.immich_api_key_var.get() == ""
+        app.immich_api_key_var.set("  immichkey-456 ")
+        assert app._save_current() is True
+        assert settings_ui.load_config().get_profile("Default").immich_api_key == "immichkey-456"
+
+        # a fresh window loads the stored key into the row
+        app.destroy()
+        app = settings_ui.SettingsApp()
+        app.update_idletasks()
+        app.update()
+        app.notebook.select(app.sources_tab)
+        app.update()
+        assert app.immich_api_key_var.get() == "immichkey-456"
+
+        # clearing the row and saving clears the stored key
+        app.immich_api_key_var.set("")
+        assert app._save_current() is True
+        assert settings_ui.load_config().get_profile("Default").immich_api_key == ""
     finally:
         app.destroy()
 

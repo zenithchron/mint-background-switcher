@@ -58,6 +58,7 @@ from .config import (
     _coerce_pixabay_api_key,
     _coerce_unsplash_api_key,
     _coerce_flickr_api_key,
+    _coerce_immich_api_key,
     _source_match_key,
     load_config,
     parse_night_time,
@@ -90,6 +91,7 @@ from .service import (
 )
 from .sources import (
     FLICKR_SORTS,
+    IMMICH_ORDER_LABELS,
     MAX_WEB_SOURCES,
     PIXABAY_CATEGORIES,
     PIXABAY_ORDERS,
@@ -98,6 +100,7 @@ from .sources import (
     UNSPLASH_ORIENTATIONS,
     WEB_FEED_TYPE,
     WEB_FLICKR_TYPE,
+    WEB_IMMICH_TYPE,
     WEB_PIXABAY_TYPE,
     WEB_SOURCE_TYPE,
     WEB_UNSPLASH_TYPE,
@@ -105,15 +108,18 @@ from .sources import (
     CachedPicture,
     all_web_source_entries,
     build_flickr_search_url,
+    build_immich_search_url,
     build_pixabay_search_url,
     build_unsplash_search_url,
     build_wallhaven_search_url,
     flickr_search_field_errors,
+    immich_search_field_errors,
     list_cached_pictures,
     normalize_web_proxy,
     pixabay_search_field_errors,
     unsplash_search_field_errors,
     validate_flickr_url,
+    validate_immich_url,
     validate_pixabay_url,
     validate_unsplash_url,
     validate_wallhaven_url,
@@ -171,6 +177,8 @@ def _web_source_display_type(kind: str) -> str:
         return "Unsplash"
     if kind == WEB_FLICKR_TYPE:
         return "Flickr"
+    if kind == WEB_IMMICH_TYPE:
+        return "Immich"
     return "Image URL"
 
 
@@ -725,6 +733,7 @@ class SettingsApp(tk.Tk):
         "pixabay_api_key_var",
         "unsplash_api_key_var",
         "flickr_api_key_var",
+        "immich_api_key_var",
         "desktop_var",
         "effect_var",
         "bar_color_var",
@@ -830,6 +839,7 @@ class SettingsApp(tk.Tk):
         self.pixabay_api_key_var = tk.StringVar()
         self.unsplash_api_key_var = tk.StringVar()
         self.flickr_api_key_var = tk.StringVar()
+        self.immich_api_key_var = tk.StringVar()
         self.desktop_var = tk.StringVar()
         self.effect_var = tk.StringVar()
         self.bar_color_var = tk.StringVar()
@@ -1175,7 +1185,7 @@ class SettingsApp(tk.Tk):
 
         web_frame = ttk.LabelFrame(
             self.sources_tab,
-            text="Web picture sources — direct image URLs, RSS/Atom feeds, Wallhaven, Pixabay, Unsplash and Flickr searches (http/https), cached in the working folder",
+            text="Web picture sources — direct image URLs, RSS/Atom feeds, Wallhaven, Pixabay, Unsplash, Flickr and Immich searches (http/https), cached in the working folder",
         )
         web_frame.pack(fill=tk.X)
         self._web_sources_display: list[tuple[str, str]] = []
@@ -1235,14 +1245,15 @@ class SettingsApp(tk.Tk):
         self.web_cached_pictures_button.pack(side=tk.LEFT, padx=(2, 0))
         web_key_row = ttk.Frame(web_frame)
         web_key_row.pack(fill=tk.X)
-        # One row carries all three keyed providers' groups (label + key
+        # One row carries all four keyed providers' groups (label + key
         # entry + add button each): a second key row would push the pinned
         # 944x668 geometry over the Sources page's budget, and all keys
         # live and clear on the same page anyway. The labels stay short
-        # ("X key:") so the three groups keep the row inside the pinned
-        # 944 px width even under CI's wider font metrics; the dialogs and
-        # the help topic explain that each field holds the provider's free
-        # API key.
+        # ("X key:") and the entries are width=1 with fill=X expand, so
+        # the four groups keep the row inside the pinned 944 px width even
+        # under CI's wider font metrics (the entries absorb the slack);
+        # the dialogs and the help topic explain that each field holds the
+        # provider's free API key.
         ttk.Label(web_key_row, text="Pixabay key:").pack(side=tk.LEFT)
         self.pixabay_api_key_entry = ttk.Entry(web_key_row, textvariable=self.pixabay_api_key_var, width=1)
         self.pixabay_api_key_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(2, 0))
@@ -1264,6 +1275,13 @@ class SettingsApp(tk.Tk):
             web_key_row, text="Flickr", command=self._add_flickr_search
         )
         self.web_add_flickr_button.pack(side=tk.LEFT, padx=(2, 0))
+        ttk.Label(web_key_row, text="Immich key:").pack(side=tk.LEFT, padx=(8, 0))
+        self.immich_api_key_entry = ttk.Entry(web_key_row, textvariable=self.immich_api_key_var, width=1)
+        self.immich_api_key_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(2, 0))
+        self.web_add_immich_button = ttk.Button(
+            web_key_row, text="Immich", command=self._add_immich_search
+        )
+        self.web_add_immich_button.pack(side=tk.LEFT, padx=(2, 0))
 
         self.layout_scope_label = ttk.Label(
             self.layout_tab,
@@ -2480,6 +2498,7 @@ class SettingsApp(tk.Tk):
             self.pixabay_api_key_var.set(profile.pixabay_api_key)
             self.unsplash_api_key_var.set(profile.unsplash_api_key)
             self.flickr_api_key_var.set(profile.flickr_api_key)
+            self.immich_api_key_var.set(profile.immich_api_key)
         self._write_monitor_folders({monitor: list(paths) for monitor, paths in profile.monitor_folders.items()})
         self.overlay_title_var.set(profile.overlay_title)
         self.overlay_artist_var.set(profile.overlay_artist)
@@ -3044,6 +3063,10 @@ class SettingsApp(tk.Tk):
         flickr_api_key = _coerce_flickr_api_key(
             str(flickr_api_key_var.get()) if flickr_api_key_var is not None else ""
         )
+        immich_api_key_var = vars(self).get("immich_api_key_var")
+        immich_api_key = _coerce_immich_api_key(
+            str(immich_api_key_var.get()) if immich_api_key_var is not None else ""
+        )
         postcard_count = max(1, min(100, int(postcard_count_var.get()))) if postcard_count_var is not None else 4
         postcard_size = (
             max(0.0, min(1.0, float(postcard_size_var.get()))) if postcard_size_var is not None else 0.5
@@ -3171,6 +3194,11 @@ class SettingsApp(tk.Tk):
                         invalid_web_urls.append(str(candidate))
                         continue
                     entry_kind = WEB_FLICKR_TYPE
+                elif kind == WEB_IMMICH_TYPE:
+                    if validate_immich_url(url) is None:
+                        invalid_web_urls.append(str(candidate))
+                        continue
+                    entry_kind = WEB_IMMICH_TYPE
                 elif kind == WEB_FEED_TYPE:
                     entry_kind = WEB_FEED_TYPE
                 else:
@@ -3291,6 +3319,7 @@ class SettingsApp(tk.Tk):
             pixabay_api_key=pixabay_api_key,
             unsplash_api_key=unsplash_api_key,
             flickr_api_key=flickr_api_key,
+            immich_api_key=immich_api_key,
         )
 
     def _save_current(self, show_success: bool = True) -> bool:
@@ -3786,7 +3815,7 @@ class SettingsApp(tk.Tk):
         if len(existing) >= MAX_WEB_SOURCES:
             messagebox.showerror(
                 "Too many web sources",
-                f"A profile can list at most {MAX_WEB_SOURCES} web sources (image URLs, feeds, Wallhaven, Pixabay, Unsplash and Flickr searches combined).",
+                f"A profile can list at most {MAX_WEB_SOURCES} web sources (image URLs, feeds, Wallhaven, Pixabay, Unsplash, Flickr and Immich searches combined).",
                 parent=self,
             )
             return
@@ -3890,7 +3919,7 @@ class SettingsApp(tk.Tk):
             messagebox.showerror(
                 "Too many web sources",
                 f"A profile can list at most {MAX_WEB_SOURCES} web sources "
-                "(image URLs, feeds, Wallhaven, Pixabay, Unsplash and Flickr searches combined).",
+                f"(image URLs, feeds, Wallhaven, Pixabay, Unsplash, Flickr and Immich searches combined).",
                 parent=self,
             )
             return
@@ -4026,7 +4055,7 @@ class SettingsApp(tk.Tk):
             messagebox.showerror(
                 "Too many web sources",
                 f"A profile can list at most {MAX_WEB_SOURCES} web sources "
-                "(image URLs, feeds, Wallhaven, Pixabay, Unsplash and Flickr searches combined).",
+                f"(image URLs, feeds, Wallhaven, Pixabay, Unsplash, Flickr and Immich searches combined).",
                 parent=self,
             )
             return
@@ -4151,7 +4180,7 @@ class SettingsApp(tk.Tk):
             messagebox.showerror(
                 "Too many web sources",
                 f"A profile can list at most {MAX_WEB_SOURCES} web sources "
-                "(image URLs, feeds, Wallhaven, Pixabay, Unsplash and Flickr searches combined).",
+                f"(image URLs, feeds, Wallhaven, Pixabay, Unsplash, Flickr and Immich searches combined).",
                 parent=self,
             )
             return
@@ -4253,7 +4282,7 @@ class SettingsApp(tk.Tk):
             messagebox.showerror(
                 "Too many web sources",
                 f"A profile can list at most {MAX_WEB_SOURCES} web sources "
-                "(image URLs, feeds, Wallhaven, Pixabay, Unsplash and Flickr searches combined).",
+                f"(image URLs, feeds, Wallhaven, Pixabay, Unsplash, Flickr and Immich searches combined).",
                 parent=self,
             )
             return
@@ -4262,6 +4291,127 @@ class SettingsApp(tk.Tk):
         self._refresh_unsaved_indicator()
         self._set_status(
             f"Added Flickr search: {url} — choose Save Profile to keep this profile change."
+        )
+
+    def _choose_immich_search_fields(self) -> dict[str, object] | None:
+        """Modal dialog to build one Immich search; None when cancelled.
+
+        Returns the raw field values (server address, order choice,
+        favorites flag); the caller validates them with the shared sources
+        rules.
+        """
+        selected: dict[str, dict[str, object] | None] = {"value": None}
+
+        dialog = tk.Toplevel(self)
+        dialog.title("Add Immich search")
+        dialog.transient(self)
+        dialog.resizable(False, False)
+
+        server_var = tk.StringVar()
+        # "Newest first" is the default: it builds the bare endpoint URL,
+        # so the dialog default never silently narrows a bare search.
+        order_var = tk.StringVar(value="Newest first")
+        favorites_var = tk.BooleanVar(value=False)
+        order_values = {label: value for value, label in IMMICH_ORDER_LABELS.items()}
+
+        frame = ttk.Frame(dialog, padding=12)
+        frame.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(
+            frame,
+            text="Immich search (your own Immich photo library; API key from "
+            "your Immich server's user settings). The server address is "
+            "required; the other filters are optional. The profile's API key "
+            "is used when the listing refreshes, and is never stored in the "
+            "search URL.",
+        ).pack(anchor="w", pady=(0, 8))
+        ttk.Label(frame, text="Server address (for example http://localhost:2283):").pack(anchor="w")
+        server_entry = ttk.Entry(frame, textvariable=server_var, width=42)
+        server_entry.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(frame, text="Order by:").pack(anchor="w")
+        ttk.Combobox(
+            frame,
+            textvariable=order_var,
+            values=list(order_values),
+            state="readonly",
+            width=30,
+        ).pack(fill=tk.X, pady=(0, 10))
+        ttk.Checkbutton(
+            frame,
+            text="Favorites only",
+            variable=favorites_var,
+        ).pack(anchor="w", pady=(0, 8))
+
+        def ok() -> None:
+            selected["value"] = {
+                "server_url": server_var.get(),
+                "order": order_values.get(order_var.get().strip(), "desc"),
+                "favorites": bool(favorites_var.get()),
+            }
+            dialog.destroy()
+
+        def cancel() -> None:
+            selected["value"] = None
+            dialog.destroy()
+
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill=tk.X)
+        ttk.Button(buttons, text="Cancel", command=cancel).pack(side=tk.RIGHT, padx=(4, 0))
+        ttk.Button(buttons, text="Add", command=ok).pack(side=tk.RIGHT)
+        dialog.protocol("WM_DELETE_WINDOW", cancel)
+        dialog.grab_set()
+        server_entry.focus_set()
+        dialog.bind("<Return>", lambda _event: ok())
+        dialog.bind("<Escape>", lambda _event: cancel())
+        dialog.wait_window()
+        return selected["value"]
+
+    def _add_immich_search(self) -> None:
+        if self._any_worker_busy():
+            return
+        if not str(self.immich_api_key_var.get()).strip():
+            messagebox.showerror(
+                "Immich API key missing",
+                "Store your Immich API key first (create one in your Immich "
+                "server's user settings) in this page's Immich key field, or: "
+                "mint-background-switcher web-source immich-key KEY.",
+                parent=self,
+            )
+            return
+        params = self._choose_immich_search_fields()
+        if params is None:
+            return
+        url = build_immich_search_url(
+            str(params["server_url"]), order=str(params["order"]), favorites=bool(params["favorites"])
+        )
+        if url is None:
+            messagebox.showerror(
+                "Invalid Immich search",
+                "\n".join(
+                    immich_search_field_errors(
+                        str(params["server_url"]), str(params["order"]), bool(params["favorites"])
+                    )
+                )
+                or "Invalid search fields.",
+                parent=self,
+            )
+            return
+        existing = [entry_url for _kind, entry_url in self._web_source_entries()]
+        if url in existing:
+            self._set_status(f"That Immich search is already listed: {url}")
+            return
+        if len(existing) >= MAX_WEB_SOURCES:
+            messagebox.showerror(
+                "Too many web sources",
+                f"A profile can list at most {MAX_WEB_SOURCES} web sources "
+                f"(image URLs, feeds, Wallhaven, Pixabay, Unsplash, Flickr and Immich searches combined).",
+                parent=self,
+            )
+            return
+        self._web_sources_display.append((WEB_IMMICH_TYPE, url))
+        self._refresh_web_sources_view()
+        self._refresh_unsaved_indicator()
+        self._set_status(
+            f"Added Immich search: {url} — choose Save Profile to keep this profile change."
         )
 
     def _remove_selected_web_source(self) -> None:
@@ -4320,7 +4470,7 @@ class SettingsApp(tk.Tk):
         if not profile.web_sources:
             self._set_status(
                 "This profile lists no web sources yet. Add direct image URLs, RSS/Atom feeds, "
-                "or Wallhaven, Pixabay, Unsplash and Flickr searches, choose Save Profile, then Refresh Now."
+                "or Wallhaven, Pixabay, Unsplash, Flickr and Immich searches, choose Save Profile, then Refresh Now."
             )
             return
         self._web_refresh_cancel.clear()

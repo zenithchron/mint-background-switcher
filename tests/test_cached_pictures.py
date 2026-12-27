@@ -13,6 +13,7 @@ from mint_background_switcher.sources import (
     FEED_SIDECAR_SUFFIX,
     WEB_FEED_TYPE,
     WEB_FLICKR_TYPE,
+    WEB_IMMICH_TYPE,
     WEB_UNSPLASH_TYPE,
     WEB_WALLHAVEN_TYPE,
     all_web_source_entries,
@@ -111,6 +112,7 @@ def test_source_label_uses_provider_prefix(tmp_path):
     pixabay_url = "https://pixabay.com/api/?q=landscape"
     unsplash_url = "https://api.unsplash.com/search/photos?query=landscape"
     flickr_url = "https://api.flickr.com/services/rest/?method=flickr.photos.search&text=landscape&per_page=10"
+    immich_url = "http://localhost:2283/api/search/metadata?order=asc&favorites=1"
     url = "https://example.com/pic.jpg"
 
     def _picture(source_type: str, source_url: str | None) -> CachedPicture:
@@ -124,6 +126,7 @@ def test_source_label_uses_provider_prefix(tmp_path):
     assert _source_label(_picture("pixabay", pixabay_url)).startswith("[pixabay] ")
     assert _source_label(_picture("unsplash", unsplash_url)).startswith("[unsplash] ")
     assert _source_label(_picture("flickr", flickr_url)).startswith("[flickr] ")
+    assert _source_label(_picture("immich", immich_url)).startswith("[immich] ")
     assert _source_label(_picture("url", url)) == url
     assert _source_label(_picture("orphan", None)) == "source removed from settings"
 
@@ -166,6 +169,26 @@ def test_list_cached_pictures_labels_flickr_pictures_from_sidecar(tmp_path):
     assert names == sorted([f"{web_source_stem(img_a)}.jpg", f"{web_source_stem(img_b)}.jpg"])
     assert all(picture.source_url == search_url for picture in pictures)
     assert all(picture.source_type == WEB_FLICKR_TYPE for picture in pictures)
+
+
+def test_list_cached_pictures_labels_immich_pictures_from_sidecar(tmp_path):
+    cache_dir = web_source_cache_dir(tmp_path)
+    search_url = "http://localhost:2283/api/search/metadata?order=asc&favorites=1"
+    img_a = "http://localhost:2283/api/assets/0f8fad5b-d9cb-469f-a165-70867728950e/thumbnail?size=preview"
+    img_b = "http://localhost:2283/api/assets/7d1b8f2e-3a4c-4e5d-9f0a-1b2c3d4e5f60/thumbnail?size=preview"
+    _write_picture(
+        cache_dir, _sidecar_name(search_url), json.dumps([web_source_stem(img_a), web_source_stem(img_b)]).encode()
+    )
+    _write_picture(cache_dir, f"{web_source_stem(img_a)}.jpg")
+    _write_picture(cache_dir, f"{web_source_stem(img_b)}.jpg")
+    entry = {"type": WEB_IMMICH_TYPE, "url": search_url}
+
+    pictures = list_cached_pictures(cache_dir, [entry])
+
+    names = sorted(picture.name for picture in pictures)
+    assert names == sorted([f"{web_source_stem(img_a)}.jpg", f"{web_source_stem(img_b)}.jpg"])
+    assert all(picture.source_url == search_url for picture in pictures)
+    assert all(picture.source_type == WEB_IMMICH_TYPE for picture in pictures)
 
 
 def test_list_cached_pictures_orphan_when_source_removed(tmp_path):

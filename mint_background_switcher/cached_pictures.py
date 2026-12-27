@@ -81,6 +81,8 @@ def _source_label(picture: CachedPicture) -> str:
         label = f"[unsplash] {picture.source_url}"
     elif picture.source_type == "flickr" and picture.source_url:
         label = f"[flickr] {picture.source_url}"
+    elif picture.source_type == "immich" and picture.source_url:
+        label = f"[immich] {picture.source_url}"
     elif picture.source_url:
         label = picture.source_url
     else:

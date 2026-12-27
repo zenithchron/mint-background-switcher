@@ -11,6 +11,8 @@ from mint_background_switcher.config import Profile
 from mint_background_switcher.sources import (
     FLICKR_MAX_IMAGES,
     FLICKR_SEARCH_BASE,
+    IMMICH_MAX_IMAGES,
+    IMMICH_ORDERS,
     MAX_WEB_SOURCES,
     PIXABAY_MAX_IMAGES,
     PIXABAY_SEARCH_BASE,
@@ -18,6 +20,7 @@ from mint_background_switcher.sources import (
     UNSPLASH_SEARCH_BASE,
     WEB_FEED_TYPE,
     WEB_FLICKR_TYPE,
+    WEB_IMMICH_TYPE,
     WEB_PIXABAY_TYPE,
     WEB_UNSPLASH_TYPE,
     WEB_WALLHAVEN_TYPE,
@@ -26,21 +29,25 @@ from mint_background_switcher.sources import (
     WebSourceCancelled,
     WebSourceFetchError,
     build_flickr_search_url,
+    build_immich_search_url,
     build_pixabay_search_url,
     build_unsplash_search_url,
     build_wallhaven_search_url,
     coerce_web_sources,
     extract_feed_image_urls,
     extract_flickr_image_urls,
+    extract_immich_image_urls,
     extract_pixabay_image_urls,
     extract_unsplash_image_urls,
     extract_wallhaven_image_urls,
     flickr_listing_error,
     flickr_search_field_errors,
+    immich_search_field_errors,
     pixabay_search_field_errors,
     refresh_web_sources,
     unsplash_search_field_errors,
     validate_flickr_url,
+    validate_immich_url,
     validate_pixabay_url,
     validate_unsplash_url,
     validate_web_url,
@@ -67,7 +74,13 @@ def _feed_xml(items: list[str]) -> bytes:
     return f"<rss version=\"2.0\"><channel>{body}</channel></rss>".encode()
 
 
-def _profile_with(*entries: dict, pixabay_api_key: str = "", unsplash_api_key: str = "", flickr_api_key: str = "") -> Profile:
+def _profile_with(
+    *entries: dict,
+    pixabay_api_key: str = "",
+    unsplash_api_key: str = "",
+    flickr_api_key: str = "",
+    immich_api_key: str = "",
+) -> Profile:
     return Profile(
         name="P",
         shared_folders=[],
@@ -75,6 +88,7 @@ def _profile_with(*entries: dict, pixabay_api_key: str = "", unsplash_api_key: s
         pixabay_api_key=pixabay_api_key,
         unsplash_api_key=unsplash_api_key,
         flickr_api_key=flickr_api_key,
+        immich_api_key=immich_api_key,
     )
 
 
@@ -2353,6 +2367,454 @@ def test_refresh_flickr_raises_when_cancelled(tmp_path):
     with pytest.raises(WebSourceCancelled):
         refresh_web_sources(
             _profile_with({"type": WEB_FLICKR_TYPE, "url": search_url}, flickr_api_key=FLICKR_KEY),
+            tmp_path,
+            fetch=fetcher,
+            now=1000.0,
+            cancelled=lambda: True,
+        )
+    assert fetcher.calls == []
+
+
+# ---------------------------------------------------------------------------
+# Immich search sources (self-hosted)
+# ---------------------------------------------------------------------------
+
+IMMICH_KEY = "immichkey-0123456789"
+IMMICH_SERVER = "http://localhost:2283"
+IMMICH_SEARCH_URL = IMMICH_SERVER + "/api/search/metadata"
+IMMICH_ASSET_A = "0f8fad5b-d9cb-469f-a165-70867728950e"
+IMMICH_ASSET_B = "7d1b8f2e-3a4c-4e5d-9f0a-1b2c3d4e5f60"
+
+
+def _immich_preview_url(asset_id: str) -> str:
+    return f"{IMMICH_SERVER}/api/assets/{asset_id}/thumbnail?size=preview"
+
+
+def _immich_listing(items: list) -> bytes:
+    """A current Immich search document: {"assets": {"items": [...]}}."""
+    return json.dumps({"assets": {"items": items}}).encode()
+
+
+def test_validate_immich_url_only_accepts_the_search_endpoint():
+    assert validate_immich_url(IMMICH_SEARCH_URL) == IMMICH_SEARCH_URL
+    # the server address alone (no endpoint) is not a stored search URL
+    assert validate_immich_url(IMMICH_SERVER) is None
+    assert validate_immich_url(IMMICH_SERVER + "/api/assets/x/file") is None
+    with_query = IMMICH_SEARCH_URL + "?order=asc&favorites=1"
+    assert validate_immich_url(with_query) == with_query
+    # the default order canonicalizes back to the bare endpoint URL
+    assert validate_immich_url(IMMICH_SEARCH_URL + "?order=desc") == IMMICH_SEARCH_URL
+    assert validate_immich_url(IMMICH_SEARCH_URL + "?order=desc&favorites=1") == (
+        IMMICH_SEARCH_URL + "?favorites=1"
+    )
+    # a reverse-proxy path prefix is kept, not stripped
+    proxied = "http://photo.home.lan/immich/api/search/metadata"
+    assert validate_immich_url(proxied) == proxied
+    assert validate_immich_url("https://example.com/api/search/metadata/extra") is None
+    assert validate_immich_url("http://localhost:2283/api/search/metadata/") is None
+    assert validate_immich_url("not a url") is None
+    assert validate_immich_url(None) is None
+    # any parameter MBS does not build (or a bad value) drops the entry
+    assert validate_immich_url(IMMICH_SEARCH_URL + "?order=oldest") is None
+    assert validate_immich_url(IMMICH_SEARCH_URL + "?favorites=2") is None
+    assert validate_immich_url(IMMICH_SEARCH_URL + "?order=desc&bogus=1") is None
+    assert validate_immich_url(IMMICH_SEARCH_URL + "?order=desc&order=asc") is None
+
+
+def test_immich_search_field_errors_server_required():
+    errors = immich_search_field_errors("")
+    assert any("server URL is required" in error for error in errors)
+    assert immich_search_field_errors("http://localhost:2283") == []
+    assert immich_search_field_errors("http://localhost:2283", order="asc", favorites=True) == []
+    for order in IMMICH_ORDERS:
+        assert immich_search_field_errors("http://localhost:2283", order=order) == []
+
+
+def test_immich_search_field_errors_invalid_server():
+    assert any(
+        "http:// or https:// address" in error for error in immich_search_field_errors("not a url")
+    )
+    assert any(
+        "http:// or https:// address" in error for error in immich_search_field_errors("ftp://localhost:2283")
+    )
+    assert immich_search_field_errors("http://" + "a" * 200 + ":2283")
+    assert immich_search_field_errors("http://localhost:2283" + "a" * 190)
+    # pasting the full endpoint is caught, a proxy prefix is fine
+    errors = immich_search_field_errors(IMMICH_SEARCH_URL)
+    assert any("do not include the /api/search/metadata endpoint" in error.lower() for error in errors)
+    assert immich_search_field_errors("http://photo.home.lan/immich") == []
+
+
+def test_immich_search_field_errors_unknown_order():
+    assert "Unknown order choice." in immich_search_field_errors("http://localhost:2283", order="oldest")
+
+
+def test_build_immich_search_url_builds_query_from_fields():
+    bare = build_immich_search_url("http://localhost:2283")
+    assert bare == IMMICH_SEARCH_URL
+    assert validate_immich_url(bare) == bare
+    # trailing slash is normalized; the default order adds nothing
+    assert build_immich_search_url("http://localhost:2283/") == IMMICH_SEARCH_URL
+    asc = build_immich_search_url("http://localhost:2283", order="asc")
+    assert asc == IMMICH_SEARCH_URL + "?order=asc"
+    assert validate_immich_url(asc) == asc
+    both = build_immich_search_url("http://photo.home.lan:2283/immich", order="asc", favorites=True)
+    assert both == "http://photo.home.lan:2283/immich/api/search/metadata?order=asc&favorites=1"
+    assert validate_immich_url(both) == both
+    # the URL never carries an API key
+    for url in (bare, asc, both):
+        assert IMMICH_KEY not in url and "key=" not in url
+
+
+def test_build_immich_search_url_invalid_fields_return_none():
+    assert build_immich_search_url("") is None
+    assert build_immich_search_url("not a url") is None
+    assert build_immich_search_url("http://localhost:2283", order="oldest") is None
+    assert build_immich_search_url(IMMICH_SEARCH_URL) is None
+
+
+def test_extract_immich_image_urls_accepts_listing_shapes():
+    listing = _immich_listing(
+        [
+            {"id": IMMICH_ASSET_A, "type": "IMAGE"},
+            {"id": IMMICH_ASSET_B, "type": "IMAGE", "extra": "ignored"},
+        ]
+    )
+    assert extract_immich_image_urls(listing, IMMICH_SEARCH_URL) == [
+        _immich_preview_url(IMMICH_ASSET_A),
+        _immich_preview_url(IMMICH_ASSET_B),
+    ]
+    # older v1.x servers answer with a top-level items list or a bare list
+    plain = json.dumps({"items": [{"id": IMMICH_ASSET_A, "type": "IMAGE"}]}).encode()
+    assert extract_immich_image_urls(plain, IMMICH_SEARCH_URL) == [_immich_preview_url(IMMICH_ASSET_A)]
+    bare_list = json.dumps([{"id": IMMICH_ASSET_B, "type": "IMAGE"}]).encode()
+    assert extract_immich_image_urls(bare_list, IMMICH_SEARCH_URL) == [_immich_preview_url(IMMICH_ASSET_B)]
+
+
+def test_extract_immich_image_urls_skips_videos_non_uuids_and_junk():
+    listing = _immich_listing(
+        [
+            {"id": IMMICH_ASSET_A, "type": "VIDEO"},
+            {"id": IMMICH_ASSET_B, "type": "AUDIO"},
+            {"id": "not-a-uuid", "type": "IMAGE"},
+            {"id": "", "type": "IMAGE"},
+            {"type": "IMAGE"},
+            "not a dict",
+            42,
+            None,
+            # a type-less entry is kept (older servers omit it)
+            {"id": IMMICH_ASSET_A},
+        ]
+    )
+    assert extract_immich_image_urls(listing, IMMICH_SEARCH_URL) == [_immich_preview_url(IMMICH_ASSET_A)]
+
+
+def test_extract_immich_image_urls_dedupes_and_bounds_limit():
+    items = (
+        [{"id": IMMICH_ASSET_A, "type": "IMAGE"}]
+        + [{"id": IMMICH_ASSET_A, "type": "IMAGE"}]
+        + [
+            {
+                "id": f"11111111-2222-3333-4444-{i:012d}",
+                "type": "IMAGE",
+            }
+            for i in range(IMMICH_MAX_IMAGES + 5)
+        ]
+    )
+    urls = extract_immich_image_urls(_immich_listing(items), IMMICH_SEARCH_URL)
+    assert len(urls) == IMMICH_MAX_IMAGES
+    assert urls[0] == _immich_preview_url(IMMICH_ASSET_A)
+    assert len(set(urls)) == len(urls)
+
+
+def test_extract_immich_image_urls_malformed_or_empty_listing():
+    assert extract_immich_image_urls(b"", IMMICH_SEARCH_URL) == []
+    assert extract_immich_image_urls(b"{not json", IMMICH_SEARCH_URL) == []
+    assert extract_immich_image_urls(b"[1, 2, 3]", IMMICH_SEARCH_URL) == []
+    assert extract_immich_image_urls(json.dumps({"assets": {}}).encode(), IMMICH_SEARCH_URL) == []
+    assert extract_immich_image_urls(json.dumps({"assets": "nope"}).encode(), IMMICH_SEARCH_URL) == []
+    assert extract_immich_image_urls(json.dumps({"assets": {"items": "nope"}}).encode(), IMMICH_SEARCH_URL) == []
+    assert extract_immich_image_urls(json.dumps({"assets": {"items": [1, "x", None]}}).encode(), IMMICH_SEARCH_URL) == []
+    # a server front page (mis-addressed URL) lists no pictures
+    assert extract_immich_image_urls(b"<html><body>Immich</body></html>", IMMICH_SEARCH_URL) == []
+
+
+def test_coerce_web_sources_keeps_immich_type_and_drops_invalid_url():
+    entries = coerce_web_sources(
+        [
+            {"type": WEB_IMMICH_TYPE, "url": IMMICH_SEARCH_URL},
+            # an immich-typed entry without the search endpoint is dropped
+            {"type": WEB_IMMICH_TYPE, "url": IMMICH_SERVER + "/api/assets/x/file"},
+            # a stored URL carrying an unknown parameter is dropped, never fetched
+            {"type": WEB_IMMICH_TYPE, "url": IMMICH_SEARCH_URL + "?order=desc&bogus=1"},
+            # the same search URL de-dupes against the kept entry (first wins)
+            {"url": IMMICH_SEARCH_URL},
+        ]
+    )
+    assert entries == [{"type": WEB_IMMICH_TYPE, "url": IMMICH_SEARCH_URL}]
+
+
+def test_web_source_cached_count_immich_counts_sidecar_listed_pictures(tmp_path):
+    cache_dir = web_source_cache_dir(tmp_path)
+    entry = {"type": WEB_IMMICH_TYPE, "url": IMMICH_SEARCH_URL}
+    assert web_source_cached_count(cache_dir, entry) == 0
+    cache_dir.mkdir(parents=True)
+    preview_a = _immich_preview_url(IMMICH_ASSET_A)
+    preview_b = _immich_preview_url(IMMICH_ASSET_B)
+    (cache_dir / feed_stem_sidecar_name(IMMICH_SEARCH_URL)).write_text(
+        json.dumps([web_source_stem(preview_a), web_source_stem(preview_b)]), encoding="utf-8"
+    )
+    (cache_dir / (web_source_stem(preview_a) + ".png")).write_bytes(_png_bytes())
+    assert web_source_cached_count(cache_dir, entry) == 1
+    (cache_dir / (web_source_stem(preview_b) + ".png")).write_bytes(_png_bytes())
+    assert web_source_cached_count(cache_dir, entry) == 2
+
+
+def test_refresh_immich_sends_keyless_urls_and_caches_pictures(tmp_path):
+    listing = _immich_listing([{"id": IMMICH_ASSET_A, "type": "IMAGE"}])
+    fetcher = _FakeFetcher(**{IMMICH_SEARCH_URL: listing, _immich_preview_url(IMMICH_ASSET_A): _png_bytes()})
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_IMMICH_TYPE, "url": IMMICH_SEARCH_URL}, immich_api_key=IMMICH_KEY),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["refreshed"]
+    # the listing POST and the preview download are the only requests;
+    # neither URL (and therefore no status text) can carry the key
+    assert fetcher.calls == [IMMICH_SEARCH_URL, _immich_preview_url(IMMICH_ASSET_A)]
+    assert IMMICH_KEY not in IMMICH_SEARCH_URL
+    cache_dir = web_source_cache_dir(tmp_path)
+    names = sorted(p.name for p in cache_dir.iterdir())
+    assert names == sorted(
+        [web_source_stem(_immich_preview_url(IMMICH_ASSET_A)) + ".png", feed_stem_sidecar_name(IMMICH_SEARCH_URL)]
+    )
+    assert "1 image(s) listed, 1 downloaded, 0 kept" in statuses[0].detail
+
+
+def test_refresh_immich_preserves_reverse_proxy_path_prefix(tmp_path):
+    # A server behind a reverse-proxy path prefix (documented and accepted
+    # by the dialog/CLI) must keep the prefix on the listing POST and on
+    # every preview download — the rebuilt URLs hit the configured address.
+    server = "http://photo.home.lan/immich"
+    search_url = server + "/api/search/metadata"
+    preview_a = f"{server}/api/assets/{IMMICH_ASSET_A}/thumbnail?size=preview"
+    listing = _immich_listing([{"id": IMMICH_ASSET_A, "type": "IMAGE"}])
+    fetcher = _FakeFetcher(**{search_url: listing, preview_a: _png_bytes()})
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_IMMICH_TYPE, "url": search_url}, immich_api_key=IMMICH_KEY),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["refreshed"]
+    assert fetcher.calls == [search_url, preview_a]
+    cache_dir = web_source_cache_dir(tmp_path)
+    assert (cache_dir / (web_source_stem(preview_a) + ".png")).is_file()
+
+
+def test_refresh_immich_within_window_is_cached_without_fetching(tmp_path):
+    listing = _immich_listing([{"id": IMMICH_ASSET_A, "type": "IMAGE"}])
+    fetcher = _FakeFetcher(**{IMMICH_SEARCH_URL: listing, _immich_preview_url(IMMICH_ASSET_A): _png_bytes()})
+    profile = _profile_with({"type": WEB_IMMICH_TYPE, "url": IMMICH_SEARCH_URL}, immich_api_key=IMMICH_KEY)
+    refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    assert fetcher.calls == [IMMICH_SEARCH_URL, _immich_preview_url(IMMICH_ASSET_A)]
+
+    statuses = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0 + 3600.0)
+    assert [s.status for s in statuses] == ["cached"]
+    assert "1 image(s) cached" in statuses[0].detail
+    assert fetcher.calls == [IMMICH_SEARCH_URL, _immich_preview_url(IMMICH_ASSET_A)]  # no re-fetch inside the window
+
+
+def test_refresh_immich_missing_key_fails_without_fetching(tmp_path):
+    fetcher = _FakeFetcher()
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_IMMICH_TYPE, "url": IMMICH_SEARCH_URL}),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["failed"]
+    assert "no Immich API key set" in statuses[0].detail
+    assert fetcher.calls == []
+    assert not web_source_cache_dir(tmp_path).exists()
+
+
+def test_refresh_immich_key_removed_keeps_stale_images(tmp_path):
+    listing = _immich_listing([{"id": IMMICH_ASSET_A, "type": "IMAGE"}])
+    fetcher = _FakeFetcher(**{IMMICH_SEARCH_URL: listing, _immich_preview_url(IMMICH_ASSET_A): _png_bytes()})
+    with_key = _profile_with({"type": WEB_IMMICH_TYPE, "url": IMMICH_SEARCH_URL}, immich_api_key=IMMICH_KEY)
+    first = refresh_web_sources(with_key, tmp_path, fetch=fetcher, now=1000.0)
+    assert first[0].status == "refreshed"
+    cache_dir = web_source_cache_dir(tmp_path)
+    assert (cache_dir / (web_source_stem(_immich_preview_url(IMMICH_ASSET_A)) + ".png")).is_file()
+
+    # the profile lost its key: cached copies survive, nothing is fetched
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_IMMICH_TYPE, "url": IMMICH_SEARCH_URL}),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0 + 90_000.0,
+        force_refresh=True,
+    )
+    assert [s.status for s in statuses] == ["stale-kept"]
+    assert "no Immich API key set" in statuses[0].detail
+    assert "cached copies kept" in statuses[0].detail
+    assert (cache_dir / (web_source_stem(_immich_preview_url(IMMICH_ASSET_A)) + ".png")).is_file()
+
+
+def test_refresh_immich_rejected_request_reports_rejection(tmp_path):
+    fetcher = _FakeFetcher(**{IMMICH_SEARCH_URL: WebSourceFetchError("HTTP Error 401: Unauthorized")})
+    profile = _profile_with({"type": WEB_IMMICH_TYPE, "url": IMMICH_SEARCH_URL}, immich_api_key=IMMICH_KEY)
+    statuses = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    assert [s.status for s in statuses] == ["failed"]
+    assert "Immich rejected the API key (HTTP 401/403)" in statuses[0].detail
+    # a 403 (valid key without permission) reports the same guidance
+    fetcher = _FakeFetcher(**{IMMICH_SEARCH_URL: WebSourceFetchError("HTTP Error 403: Forbidden")})
+    statuses = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    assert [s.status for s in statuses] == ["failed"]
+    assert "Immich rejected the API key (HTTP 401/403)" in statuses[0].detail
+
+
+def test_refresh_immich_wrong_server_404_reports_address(tmp_path):
+    fetcher = _FakeFetcher(**{IMMICH_SEARCH_URL: WebSourceFetchError("HTTP Error 404: Not Found")})
+    profile = _profile_with({"type": WEB_IMMICH_TYPE, "url": IMMICH_SEARCH_URL}, immich_api_key=IMMICH_KEY)
+    statuses = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    assert [s.status for s in statuses] == ["failed"]
+    assert "no Immich server answered at that address (HTTP 404)" in statuses[0].detail
+
+
+def test_refresh_immich_html_answer_reports_page_error(tmp_path):
+    fetcher = _FakeFetcher(**{IMMICH_SEARCH_URL: b"<html><body>not the API</body></html>"})
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_IMMICH_TYPE, "url": IMMICH_SEARCH_URL}, immich_api_key=IMMICH_KEY),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["failed"]
+    assert "answered with a web page" in statuses[0].detail
+
+
+def test_refresh_immich_empty_listing_reports_empty(tmp_path):
+    fetcher = _FakeFetcher(**{IMMICH_SEARCH_URL: _immich_listing([])})
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_IMMICH_TYPE, "url": IMMICH_SEARCH_URL}, immich_api_key=IMMICH_KEY),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["empty"]
+    assert "search lists no image URLs" in statuses[0].detail
+
+
+def test_refresh_immich_fetch_failure_detail_never_contains_the_api_key(tmp_path):
+    # The key travels only in request headers, so no request URL can carry
+    # it; the status detail (which may echo a URL) must never contain it.
+    fetcher = _FakeFetcher(
+        **{
+            IMMICH_SEARCH_URL: WebSourceFetchError(
+                f"<urlopen error [Errno -3] Temporary failure in name resolution> ({IMMICH_SEARCH_URL})"
+            )
+        }
+    )
+    statuses = refresh_web_sources(
+        _profile_with({"type": WEB_IMMICH_TYPE, "url": IMMICH_SEARCH_URL}, immich_api_key=IMMICH_KEY),
+        tmp_path,
+        fetch=fetcher,
+        now=1000.0,
+    )
+    assert [s.status for s in statuses] == ["failed"]
+    assert IMMICH_KEY not in statuses[0].detail
+    assert "x-api-key" not in statuses[0].detail
+    assert IMMICH_SEARCH_URL in statuses[0].detail
+    assert "Temporary failure in name resolution" in statuses[0].detail
+
+
+def test_refresh_immich_prunes_images_dropped_from_search(tmp_path):
+    preview_a = _immich_preview_url(IMMICH_ASSET_A)
+    preview_b = _immich_preview_url(IMMICH_ASSET_B)
+    fetcher = _FakeFetcher(
+        **{
+            IMMICH_SEARCH_URL: _immich_listing(
+                [{"id": IMMICH_ASSET_A, "type": "IMAGE"}, {"id": IMMICH_ASSET_B, "type": "IMAGE"}]
+            ),
+            preview_a: _png_bytes(),
+            preview_b: _png_bytes(),
+        }
+    )
+    profile = _profile_with({"type": WEB_IMMICH_TYPE, "url": IMMICH_SEARCH_URL}, immich_api_key=IMMICH_KEY)
+    refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    cache_dir = web_source_cache_dir(tmp_path)
+    assert (cache_dir / (web_source_stem(preview_b) + ".png")).is_file()
+
+    # the search now only lists asset A; B's cache file is pruned
+    fetcher.by_url[IMMICH_SEARCH_URL] = _immich_listing([{"id": IMMICH_ASSET_A, "type": "IMAGE"}])
+    statuses = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0 + 90_000.0, force_refresh=True)
+    assert [s.status for s in statuses] == ["refreshed"]
+    assert not (cache_dir / (web_source_stem(preview_b) + ".png")).is_file()
+    assert (cache_dir / (web_source_stem(preview_a) + ".png")).is_file()
+
+
+def test_refresh_immich_removed_from_profile_prunes_sidecar_and_images(tmp_path):
+    preview_a = _immich_preview_url(IMMICH_ASSET_A)
+    fetcher = _FakeFetcher(
+        **{IMMICH_SEARCH_URL: _immich_listing([{"id": IMMICH_ASSET_A, "type": "IMAGE"}]), preview_a: _png_bytes()}
+    )
+    profile = _profile_with({"type": WEB_IMMICH_TYPE, "url": IMMICH_SEARCH_URL}, immich_api_key=IMMICH_KEY)
+    refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    cache_dir = web_source_cache_dir(tmp_path)
+    assert (cache_dir / feed_stem_sidecar_name(IMMICH_SEARCH_URL)).is_file()
+
+    # profile no longer lists the search: a subsequent refresh prunes its files
+    statuses = refresh_web_sources(_profile_with(immich_api_key=IMMICH_KEY), tmp_path, fetch=fetcher, now=1000.0)
+    assert statuses == []
+    assert not (cache_dir / feed_stem_sidecar_name(IMMICH_SEARCH_URL)).is_file()
+    assert not (cache_dir / (web_source_stem(preview_a) + ".png")).is_file()
+
+
+def test_refresh_immich_offline_keeps_stale_images(tmp_path):
+    preview_a = _immich_preview_url(IMMICH_ASSET_A)
+    fetcher = _FakeFetcher(
+        **{IMMICH_SEARCH_URL: _immich_listing([{"id": IMMICH_ASSET_A, "type": "IMAGE"}]), preview_a: _png_bytes()}
+    )
+    profile = _profile_with({"type": WEB_IMMICH_TYPE, "url": IMMICH_SEARCH_URL}, immich_api_key=IMMICH_KEY)
+    first = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    assert first[0].status == "refreshed"
+
+    fetcher.by_url[IMMICH_SEARCH_URL] = WebSourceFetchError("connection timed out")
+    statuses = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0 + 90_000.0, force_refresh=True)
+    assert [s.status for s in statuses] == ["stale-kept"]
+    assert "connection timed out" in statuses[0].detail
+    cache_dir = web_source_cache_dir(tmp_path)
+    assert (cache_dir / (web_source_stem(preview_a) + ".png")).is_file()
+
+
+def test_refresh_immich_dry_run_never_fetches(tmp_path):
+    preview_a = _immich_preview_url(IMMICH_ASSET_A)
+    fetcher = _FakeFetcher(
+        **{IMMICH_SEARCH_URL: _immich_listing([{"id": IMMICH_ASSET_A, "type": "IMAGE"}]), preview_a: _png_bytes()}
+    )
+    profile = _profile_with({"type": WEB_IMMICH_TYPE, "url": IMMICH_SEARCH_URL}, immich_api_key=IMMICH_KEY)
+
+    # no cache yet: a dry run reports skipped and fetches nothing
+    statuses = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0, dry_run=True)
+    assert [s.status for s in statuses] == ["skipped"]
+    assert fetcher.calls == []
+    assert not web_source_cache_dir(tmp_path).exists()
+
+    # after a real refresh, the dry run reports the cached copy
+    refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0)
+    statuses = refresh_web_sources(profile, tmp_path, fetch=fetcher, now=1000.0 + 90_000.0, dry_run=True)
+    assert [s.status for s in statuses] == ["cached"]
+    assert "1 image(s) cached" in statuses[0].detail
+
+
+def test_refresh_immich_raises_when_cancelled(tmp_path):
+    fetcher = _FakeFetcher()
+    with pytest.raises(WebSourceCancelled):
+        refresh_web_sources(
+            _profile_with({"type": WEB_IMMICH_TYPE, "url": IMMICH_SEARCH_URL}, immich_api_key=IMMICH_KEY),
             tmp_path,
             fetch=fetcher,
             now=1000.0,

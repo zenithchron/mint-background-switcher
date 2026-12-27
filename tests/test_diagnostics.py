@@ -110,7 +110,7 @@ def test_cli_diagnostics_counts_wallhaven_searches_and_masks_them(monkeypatch, t
     assert cli.main(["diagnostics"]) == 0
     output = capsys.readouterr().out
 
-    assert "Web sources: 2 (1 feed(s), 1 Wallhaven search(es), 0 Pixabay search(es), 0 Unsplash search(es), 0 Flickr search(es)), shown masked" in output
+    assert "Web sources: 2 (1 feed(s), 1 Wallhaven search(es), 0 Pixabay search(es), 0 Unsplash search(es), 0 Flickr search(es), 0 Immich search(es)), shown masked" in output
     assert "https://wallhaven.cc (Wallhaven search)" in output
     assert "https://example.com (feed)" in output
     # No part of the search query may leak into the shareable report.
@@ -137,7 +137,7 @@ def test_cli_diagnostics_counts_unsplash_searches_and_masks_them(monkeypatch, tm
     assert cli.main(["diagnostics"]) == 0
     output = capsys.readouterr().out
 
-    assert "Web sources: 1 (0 feed(s), 0 Wallhaven search(es), 0 Pixabay search(es), 1 Unsplash search(es), 0 Flickr search(es)), shown masked" in output
+    assert "Web sources: 1 (0 feed(s), 0 Wallhaven search(es), 0 Pixabay search(es), 1 Unsplash search(es), 0 Flickr search(es), 0 Immich search(es)), shown masked" in output
     assert "https://api.unsplash.com (Unsplash search)" in output
     assert "Unsplash API key: set (value never included)" in output
     # No part of the search query or the key may leak into the shareable report.
@@ -164,12 +164,40 @@ def test_cli_diagnostics_counts_flickr_searches_and_masks_them(monkeypatch, tmp_
     assert cli.main(["diagnostics"]) == 0
     output = capsys.readouterr().out
 
-    assert "Web sources: 1 (0 feed(s), 0 Wallhaven search(es), 0 Pixabay search(es), 0 Unsplash search(es), 1 Flickr search(es)), shown masked" in output
+    assert "Web sources: 1 (0 feed(s), 0 Wallhaven search(es), 0 Pixabay search(es), 0 Unsplash search(es), 1 Flickr search(es), 0 Immich search(es)), shown masked" in output
     assert "https://api.flickr.com (Flickr search)" in output
     assert "Flickr API key: set (value never included)" in output
     # No part of the search query, the key, or the key parameter may leak
     # into the shareable report.
     for fragment in ("text=landscape", "flickr-secret-key-123", "api_key="):
+        assert fragment not in output
+
+
+def test_cli_diagnostics_counts_immich_searches_and_masks_them(monkeypatch, tmp_path, capsys):
+    (tmp_path / "config").mkdir()
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    search_url = "http://localhost:2283/api/search/metadata?order=asc&favorites=1"
+    profile = Profile(
+        name="Default",
+        mode="span",
+        shared_folders=[],
+        web_sources=[
+            {"type": "immich", "url": search_url},
+        ],
+        immich_api_key="immich-secret-key-123",
+    )
+    save_config(Config(active_profile="Default", profiles={"Default": profile}))
+
+    assert cli.main(["diagnostics"]) == 0
+    output = capsys.readouterr().out
+
+    assert "Web sources: 1 (0 feed(s), 0 Wallhaven search(es), 0 Pixabay search(es), 0 Unsplash search(es), 0 Flickr search(es), 1 Immich search(es)), shown masked" in output
+    assert "http://localhost:2283 (Immich search)" in output
+    assert "Immich API key: set (value never included)" in output
+    # No part of the search query, the key, or the key header may leak into
+    # the shareable report.
+    for fragment in ("order=asc", "favorites=1", "immich-secret-key-123", "x-api-key"):
         assert fragment not in output
 
 

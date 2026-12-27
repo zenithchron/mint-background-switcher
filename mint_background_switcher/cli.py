@@ -33,6 +33,7 @@ from .paths import application_desktop_file, config_file, state_file, startup_gu
 from .rescue import run_rescue
 from .sources import (
     FLICKR_SORTS,
+    IMMICH_ORDERS,
     PIXABAY_CATEGORIES,
     PIXABAY_ORDERS,
     PIXABAY_ORIENTATIONS,
@@ -55,6 +56,7 @@ from .service import (
     ShuffleNotApplicableError,
     add_excluded_source_paths,
     add_flickr_search,
+    add_immich_search,
     add_pixabay_search,
     add_unsplash_search,
     add_wallhaven_search,
@@ -75,6 +77,7 @@ from .service import (
     run_loop,
     save_current_wallpaper,
     set_flickr_api_key,
+    set_immich_api_key,
     set_pixabay_api_key,
     set_source_disabled,
     set_unsplash_api_key,
@@ -445,6 +448,43 @@ def build_parser() -> argparse.ArgumentParser:
         help="Clear the stored Flickr API key",
     )
     ws_flickr_key.add_argument("--profile")
+    ws_add_immich = web_source_sub.add_parser(
+        "add-immich",
+        help="Add an Immich search (API key via 'immich-key KEY'); --server is required, order and favorites are optional",
+    )
+    ws_add_immich.add_argument(
+        "--server",
+        required=True,
+        help="Your Immich server address (for example http://localhost:2283)",
+    )
+    ws_add_immich.add_argument(
+        "--order",
+        default="desc",
+        choices=[*IMMICH_ORDERS],
+        help="Order the listing (default: desc = newest first)",
+    )
+    ws_add_immich.add_argument(
+        "--favorites",
+        action="store_true",
+        help="List favorite pictures only",
+    )
+    ws_add_immich.add_argument("--profile")
+    ws_immich_key = web_source_sub.add_parser(
+        "immich-key",
+        help="Show, set, or clear the profile's Immich API key (the key value is never printed)",
+    )
+    ws_immich_key.add_argument(
+        "key",
+        nargs="?",
+        default=None,
+        help="The Immich API key to store (omit with --clear to show the current state)",
+    )
+    ws_immich_key.add_argument(
+        "--clear",
+        action="store_true",
+        help="Clear the stored Immich API key",
+    )
+    ws_immich_key.add_argument("--profile")
     ws_remove = web_source_sub.add_parser("remove", help="Remove a web source URL from the profile")
     ws_remove.add_argument("url")
     ws_remove.add_argument("--profile")
@@ -885,6 +925,31 @@ def main(argv: list[str] | None = None) -> int:
                 print(
                     json.dumps(
                         {"profile": profile_name, "flickr_api_key_set": key_set},
+                        indent=2,
+                        sort_keys=True,
+                    )
+                )
+                return 0
+            elif args.web_source_command == "add-immich":
+                sources = add_immich_search(
+                    args.profile,
+                    server=args.server,
+                    order=args.order,
+                    favorites=args.favorites,
+                )
+            elif args.web_source_command == "immich-key":
+                if args.clear and args.key:
+                    raise ValueError("give either a key to store or --clear, not both")
+                if args.clear:
+                    set_immich_api_key(args.profile, "")
+                elif args.key:
+                    set_immich_api_key(args.profile, args.key)
+                key_set = bool(
+                    load_config(create=False).get_profile(args.profile).immich_api_key
+                )
+                print(
+                    json.dumps(
+                        {"profile": profile_name, "immich_api_key_set": key_set},
                         indent=2,
                         sort_keys=True,
                     )

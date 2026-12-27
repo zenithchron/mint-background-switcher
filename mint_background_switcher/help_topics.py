@@ -74,12 +74,12 @@ Sources page (per profile):
 - Excluded paths (Folder scanning): comma-separated absolute folders or
   files that are never scanned (up to 20 paths).
 - Web picture sources: direct image URLs, RSS/Atom feeds, Wallhaven,
-  Pixabay, Unsplash and Flickr searches (up to 20 entries). Wallhaven
+  Pixabay, Unsplash, Flickr and Immich searches (up to 20 entries). Wallhaven
   searches use the keyless public Wallhaven API — no account or API key —
   with optional search text, a minimum resolution, a color list, and a
   sort order (Wallhaven button on the Sources page; CLI: web-source
   add-wallhaven). Pixabay searches use a free API key from pixabay.com,
-  stored per profile in the Pixabay/Unsplash/Flickr API key row (CLI:
+  stored per profile in the Pixabay/Unsplash/Flickr/Immich API key row (CLI:
   web-source pixabay-key KEY); the key is sent with each listing request
   and is never stored in the search URL. Every Pixabay filter is
   optional: search text, orientation, category, minimum width, and order
@@ -94,7 +94,15 @@ Sources page (per profile):
   parameter and is never stored in the search URL, and unauthenticated
   Flickr results are safe-for-work. Every Flickr filter is optional:
   search text and sort order (Flickr button on the Sources page; CLI:
-  web-source add-flickr). Pictures are downloaded into the shared cache,
+  web-source add-flickr). Immich searches point at your own Immich photo
+  server and use an API key from your Immich server's user settings,
+  stored in the same key row (CLI: web-source immich-key KEY); the key
+  travels as an x-api-key request header on the listing request and on
+  every picture download and is never stored in the search URL. The
+  server address is required; order (newest or oldest first) and a
+  favorites-only filter are optional (Immich button on the Sources page;
+  CLI: web-source add-immich --server ADDRESS). Each search caches up to
+  10 preview pictures. Pictures are downloaded into the shared cache,
   refreshed at most every 24 hours, and then join the pool exactly like
   local folders. Cached Pictures... browses the cache; the Storage page
   can clear it. When a web proxy is set on the Storage page, these

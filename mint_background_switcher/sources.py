@@ -1,13 +1,17 @@
 """Web picture sources: the extension point for non-folder picture sources.
 
-Five provider types are shipped: direct image URLs, RSS/Atom picture feeds,
-Wallhaven searches, Pixabay searches, and Unsplash searches. Each profile can
+Seven provider types are shipped: direct image URLs, RSS/Atom picture feeds,
+Wallhaven searches, Pixabay searches, Unsplash searches, Flickr searches, and
+Immich searches
+(a self-hosted Immich photo library). Each profile can
 list up to ``MAX_WEB_SOURCES`` ``http(s)`` entries, where an entry either
 points at one image file (``type == "url"``), at an RSS/Atom feed whose items
 carry pictures (``type == "feed"``), at a Wallhaven search-listing API URL
 (``type == "wallhaven"``), at a Pixabay search-listing API URL (``type ==
-"pixabay"``), or at an Unsplash search-listing API URL (``type ==
-"unsplash"``). On every switch the sources are resolved to cached copies
+"pixabay"``), at an Unsplash search-listing API URL (``type ==
+"unsplash"``), at a Flickr search-listing API URL (``type == "flickr"``), or
+at an Immich search-listing API URL (``type == "immich"``).
+On every switch the sources are resolved to cached copies
 under the working directory's ``web_sources`` folder, and the cached files
 join the rotation pool exactly like a local folder.
 
@@ -29,16 +33,22 @@ Design notes:
   the first ``WALLHAVEN_MAX_IMAGES`` entries. The listing is fetched from
   the keyless public API (no account, no API key) and never requests
   anything beyond the default SFW purity.
-* Pixabay, Unsplash, and Flickr searches are the same scheme with a
+* Pixabay, Unsplash, Flickr, and Immich searches are the same scheme with a
   per-profile free API key. The key is never stored in the source URL:
   Pixabay and Flickr receive it as a query parameter (``key`` / ``api_key``)
   appended to the listing request, Unsplash as an ``Authorization:
-  Client-ID *** request header, so the key can never appear in a
+*** Client-ID *** request header, and Immich as an ``x-api-key``
+  request header on the JSON listing POST and every preview download, so
+  the key can never appear in a
   stored entry, a log line, or a status detail (listing error text is
   rewritten to carry the stored keyless URL instead). Pixabay's and
   Unsplash's default content filter (safe for work) is used, and unauthenticated
   Flickr calls can only ever see safe content, so nothing beyond it is ever
-  requested.
+  requested. Immich is a self-hosted library: the profile's server address
+  is part of the stored search URL, the listing is a POST to the server's
+  ``/api/search/metadata`` endpoint (newest-first by default, oldest-first
+  or favorites-only as options), and pictures are the assets' ``preview``
+  renditions (processed JPEGs that are always present and decodable).
 * Dry runs never touch the network or the cache.
 * Cache files are named ``<sha256(url) prefix>.<ext>``. Files for URLs that
   are no longer configured are pruned so removed sources stop rotating.
@@ -78,6 +88,7 @@ WEB_WALLHAVEN_TYPE = "wallhaven"
 WEB_PIXABAY_TYPE = "pixabay"
 WEB_UNSPLASH_TYPE = "unsplash"
 WEB_FLICKR_TYPE = "flickr"
+WEB_IMMICH_TYPE = "immich"
 WEB_SOURCE_DIRNAME = "web_sources"
 MAX_WEB_SOURCES = 20
 MAX_WEB_SOURCE_URL_LENGTH = 2048
@@ -1055,13 +1066,385 @@ def _refresh_flickr_entry(
     return WebSourceStatus(search_url, "refreshed", detail=detail)
 
 
+# ---------------------------------------------------------------------------
+# Immich search sources (self-hosted photo library, API v1.100+)
+# ---------------------------------------------------------------------------
+
+IMMICH_ENDPOINT = "api/search/metadata"
+IMMICH_MAX_IMAGES = 10
+IMMICH_LISTING_SIZE = 10
+IMMICH_ORDERS = ("desc", "asc")
+IMMICH_ORDER_LABELS = {"desc": "Newest first", "asc": "Oldest first"}
+IMMICH_MAX_SERVER_LENGTH = 200
+IMMICH_PREVIEW_SIZE = "preview"
+_IMMICH_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
+
+
+def validate_immich_url(raw: Any) -> str | None:
+    """Normalize/validate a stored Immich search URL.
+
+    The stored URL is the server's search endpoint: the user's server
+    address (``http://host:port``, optionally behind a reverse-proxy path
+    prefix) plus the fixed ``/api/search/metadata`` path, and only the
+    ``order=asc|desc`` and ``favorites=1`` query parameters MBS builds. The
+    API key is never a query parameter — it is sent as an ``x-api-key``
+    request header at refresh time — so a hand-edited entry carrying any
+    other parameter is dropped, never fetched.
+    """
+    url = validate_web_url(raw)
+    if url is None:
+        return None
+    parts = urllib.parse.urlsplit(url)
+    if not parts.path.endswith("/" + IMMICH_ENDPOINT):
+        return None
+    params = urllib.parse.parse_qsl(parts.query)
+    order = "desc"
+    favorites = 0
+    seen_keys: set[str] = set()
+    for key, value in params:
+        if key in seen_keys:
+            return None  # MBS never builds a repeated key; treat it as a bad edit
+        seen_keys.add(key)
+        if key == "order":
+            if value not in IMMICH_ORDERS:
+                return None
+            order = value
+        elif key == "favorites":
+            if value != "1" or favorites:
+                return None
+            favorites += 1
+        else:
+            return None
+    base = url[: url.rindex("/" + IMMICH_ENDPOINT)]
+    if order == "desc" and not favorites:
+        return base + "/" + IMMICH_ENDPOINT
+    suffix = ""
+    if order != "desc":
+        suffix = f"?order={order}"
+    if favorites:
+        suffix += ("&" if suffix else "?") + "favorites=1"
+    return base + "/" + IMMICH_ENDPOINT + suffix
+
+
+def immich_search_field_errors(server_url: str, order: str = "desc", favorites: bool = False) -> list[str]:
+    """Human-readable problems with the Immich dialog fields.
+
+    Empty list means the fields build a valid search URL. The server URL is
+    required; the order and favorites flags are optional and each is checked
+    independently so every problem is reported at once.
+    """
+    if not all(isinstance(value, str) for value in (server_url, order)) or not isinstance(favorites, bool):
+        return ["search fields must be text"]
+    errors: list[str] = []
+    server = server_url.strip()
+    if not server:
+        errors.append("The Immich server URL is required (for example http://localhost:2283).")
+    elif len(server) > IMMICH_MAX_SERVER_LENGTH:
+        errors.append(f"The Immich server URL is at most {IMMICH_MAX_SERVER_LENGTH} characters.")
+    else:
+        # Reuse the shared URL rules (scheme, netloc, port, hostname) so the
+        # dialog can never build a search the stored-URL validator would
+        # drop; a reverse-proxy path prefix is allowed and kept.
+        if validate_web_url(server) is None:
+            errors.append(
+                "The Immich server URL must be an http:// or https:// address "
+                "(for example http://localhost:2283)."
+            )
+        elif urllib.parse.urlsplit(server).path.rstrip("/").endswith("/" + IMMICH_ENDPOINT):
+            errors.append(
+                "Do not include the /api/search/metadata endpoint; enter just "
+                "the server address (a reverse-proxy path prefix is fine, "
+                "for example http://localhost:2283/immich)."
+            )
+    if order and order not in IMMICH_ORDERS:
+        errors.append("Unknown order choice.")
+    return errors
+
+
+def build_immich_search_url(server_url: str, order: str = "desc", favorites: bool = False) -> str | None:
+    """Build the canonical Immich search URL for the given fields.
+
+    The server URL always carries the fixed ``/api/search/metadata``
+    endpoint. ``order=asc`` and ``favorites=1`` are omitted when they hold
+    the defaults (newest first, all pictures), so a default search is the
+    bare endpoint URL. The URL never carries the API key.
+    """
+    if immich_search_field_errors(server_url, order, favorites):
+        return None
+    server = str(server_url).strip().rstrip("/")
+    suffix = ""
+    if order not in ("", "desc"):
+        suffix = f"?order={order}"
+    if favorites:
+        suffix += ("&" if suffix else "?") + "favorites=1"
+    return validate_immich_url(server + "/" + IMMICH_ENDPOINT + suffix)
+
+
+def _immich_listing_parts(search_url: str) -> tuple[str, str, bool]:
+    """Split a stored search URL into (server base, order, favorites only).
+
+    The server base keeps any reverse-proxy path prefix: the stored URL is
+    the configured server address (prefix included) plus the fixed
+    ``/api/search/metadata`` endpoint, so the rebuilt endpoint and preview
+    URLs must hit that same configured address.
+    """
+    parts = urllib.parse.urlsplit(search_url)
+    endpoint = "/" + IMMICH_ENDPOINT
+    index = search_url.rfind(endpoint)
+    base = search_url[:index] if index != -1 else parts._replace(path="", query="").geturl()
+    order = "desc"
+    favorites = False
+    for key, value in urllib.parse.parse_qsl(parts.query):
+        if key == "order" and value in IMMICH_ORDERS:
+            order = value
+        elif key == "favorites" and value == "1":
+            favorites = True
+    return base.rstrip("/"), order, favorites
+
+
+def _immich_preview_url(base: str, asset_id: str) -> str:
+    """The preview rendition of one asset (a processed JPEG, always present)."""
+    return f"{base}/api/assets/{asset_id}/thumbnail?size={IMMICH_PREVIEW_SIZE}"
+
+
+def _immich_listing_fetcher(api_key: str, proxy: str = "") -> Callable[[str], bytes]:
+    """A listing fetcher that sends the search POST with the key as a header.
+
+    Immich's search is a JSON POST (the shared ``_fetch_url`` is GET-only),
+    and the API key travels as an ``x-api-key`` request header rather than a
+    query parameter, so the key never appears in any URL (and therefore
+    never in a stored entry, a log line, or a status detail).
+    """
+    def fetcher(search_url: str) -> bytes:
+        base, order, favorites = _immich_listing_parts(search_url)
+        endpoint = base + "/" + IMMICH_ENDPOINT
+        # The documented SearchOrder object: direction (asc/desc) plus the
+        # explicit sort field, so "newest/oldest first" is deterministic on
+        # the server side.
+        payload: dict[str, Any] = {
+            "type": "IMAGE",
+            "size": IMMICH_LISTING_SIZE,
+            "page": 1,
+            "orderBy": {"direction": order, "field": "fileCreatedAt"},
+        }
+        if favorites:
+            payload["isFavorite"] = True
+        body = json.dumps(payload).encode("utf-8")
+        request = urllib.request.Request(
+            endpoint,
+            data=body,
+            method="POST",
+            headers={
+                "User-Agent": USER_AGENT,
+                "x-api-key": api_key,
+                "Content-Type": "application/json",
+            },
+        )
+        try:
+            if proxy:
+                opener = urllib.request.build_opener(
+                    urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+                )
+                response = opener.open(request, timeout=WEB_SOURCE_TIMEOUT_SECONDS)
+            else:
+                response = urllib.request.urlopen(request, timeout=WEB_SOURCE_TIMEOUT_SECONDS)
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            raise WebSourceFetchError(_describe_error(exc, endpoint)) from exc
+        with response:
+            data = response.read(FEED_MAX_DOWNLOAD_BYTES + 1)
+        if len(data) > FEED_MAX_DOWNLOAD_BYTES:
+            raise WebSourceFetchError(f"content exceeds {FEED_MAX_DOWNLOAD_BYTES // (1024 * 1024)} MiB ({endpoint})")
+        return data
+
+    return fetcher
+
+
+def _immich_preview_fetcher(api_key: str, proxy: str = "") -> Callable[[str], bytes]:
+    """A picture fetcher that sends the key header on every preview download."""
+    def fetcher(url: str) -> bytes:
+        return _fetch_url(
+            url,
+            WEB_SOURCE_MAX_DOWNLOAD_BYTES,
+            proxy=proxy,
+            extra_headers={"x-api-key": api_key},
+        )
+
+    return fetcher
+
+
+def extract_immich_image_urls(data: bytes, search_url: str, limit: int = IMMICH_MAX_IMAGES) -> list[str]:
+    """Parse an Immich search listing and return preview URLs.
+
+    Accepts the current ``{"assets": {"items": [...]}}`` document as well as
+    a top-level ``items`` list or a bare list (older v1.x servers vary).
+    Each entry is used only when it carries a UUID ``id`` and, when a type
+    is present, an IMAGE type — video and audio assets never become
+    wallpapers. De-duplicated and bounded to the first ``limit`` entries in
+    listing order. Extraction is fail-open and never raises.
+    """
+    try:
+        document = json.loads(data)
+    except (ValueError, UnicodeDecodeError):
+        return []
+    items: Any = None
+    if isinstance(document, dict):
+        assets = document.get("assets")
+        if isinstance(assets, dict) and isinstance(assets.get("items"), list):
+            items = assets["items"]
+        elif isinstance(document.get("items"), list):
+            items = document["items"]
+    elif isinstance(document, list):
+        items = document
+    if not isinstance(items, list):
+        return []
+    base, _order, _favorites = _immich_listing_parts(search_url)
+    urls: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        if len(urls) >= limit:
+            break
+        if not isinstance(item, dict):
+            continue
+        asset_id = str(item.get("id") or "").strip()
+        if not _IMMICH_UUID_RE.fullmatch(asset_id):
+            continue
+        asset_type = str(item.get("type") or "").strip().upper()
+        if asset_type and asset_type != "IMAGE":
+            continue
+        if asset_id in seen:
+            continue
+        seen.add(asset_id)
+        urls.append(_immich_preview_url(base, asset_id))
+    return urls
+
+
+def _refresh_immich_entry(
+    search_url: str,
+    cache_dir: Path,
+    *,
+    dry_run: bool,
+    force_refresh: bool,
+    current: float,
+    refresh_window: float,
+    cancelled: Callable[[], bool] | None,
+    fetcher: Callable[[str], bytes],
+    feed_fetcher: Callable[[str], bytes] | None = None,
+    api_key: str = "",
+) -> WebSourceStatus:
+    """Resolve one Immich search entry to cached images. Never raises.
+
+    The stored URL never carries the API key; the key from the profile is
+    sent as an ``x-api-key`` header on the listing request (a JSON POST, the
+    8 MiB listing budget) and on every picture download. Without a key
+    nothing is fetched: a previous cached copy is kept as ``stale-kept``,
+    otherwise the entry is ``failed`` with a pointer at the key field. The
+    first ``IMMICH_MAX_IMAGES`` picture URLs are downloaded (the ``preview``
+    rendition: a processed JPEG that is always present and decodable) and
+    pictures the listing no longer returns are pruned, through the same
+    sidecar scheme as feeds. Because the key travels in a header rather
+    than a URL, no status detail can ever contain it.
+    """
+    sidecar = _feed_sidecar_path(cache_dir, search_url)
+    old_stems = _read_feed_sidecar(sidecar)
+    cached_files = [path for path in (_find_existing(cache_dir, stem) for stem in old_stems) if path is not None]
+    if dry_run:
+        if cached_files:
+            return WebSourceStatus(search_url, "cached", detail=f"{len(cached_files)} image(s) cached")
+        return WebSourceStatus(search_url, "skipped", detail="no cached copy yet; dry runs never download")
+    if old_stems and not force_refresh:
+        sidecar_age = current - sidecar.stat().st_mtime if sidecar.is_file() else None
+        if sidecar_age is not None and sidecar_age < refresh_window and cached_files:
+            return WebSourceStatus(search_url, "cached", detail=f"{len(cached_files)} image(s) cached")
+    if cancelled is not None and cancelled():
+        raise WebSourceCancelled(f"cancelled before refreshing {search_url}")
+    if not api_key.strip():
+        detail = (
+            "no Immich API key set; store the profile's Immich API key "
+            "(create one in your Immich server's user settings) on the "
+            "Sources page and Save the profile"
+        )
+        if cached_files:
+            newest = max(cached_files, key=lambda path: path.stat().st_mtime)
+            return WebSourceStatus(
+                search_url, "stale-kept", str(newest), detail=f"{detail}; cached copies kept"
+            )
+        return WebSourceStatus(search_url, "failed", detail=detail)
+    if feed_fetcher is None:
+        feed_fetcher = _immich_listing_fetcher(api_key.strip())
+    try:
+        listing_bytes = feed_fetcher(search_url)
+    except Exception as exc:
+        error = str(exc) or _describe_error(exc, search_url)
+        if "HTTP Error 401" in error or "HTTP Error 403" in error:
+            error = (
+                "Immich rejected the API key (HTTP 401/403); check the Immich "
+                "API key on the Sources page"
+            )
+        elif "HTTP Error 404" in error:
+            error = (
+                "no Immich server answered at that address (HTTP 404); "
+                "check the Immich server URL on the Sources page"
+            )
+        elif "HTTP Error 400" in error:
+            error = (
+                "Immich rejected the search request (HTTP 400); check the "
+                "Immich server URL on the Sources page"
+            )
+        if cached_files:
+            newest = max(cached_files, key=lambda path: path.stat().st_mtime)
+            return WebSourceStatus(search_url, "stale-kept", str(newest), detail=error)
+        return WebSourceStatus(search_url, "failed", detail=error)
+    image_urls = extract_immich_image_urls(listing_bytes, search_url)
+    if not image_urls:
+        if listing_bytes.lstrip()[:1] == b"<":
+            error = (
+                "the Immich server answered with a web page instead of a "
+                "search listing; check the Immich server URL on the Sources page"
+            )
+            if cached_files:
+                newest = max(cached_files, key=lambda path: path.stat().st_mtime)
+                return WebSourceStatus(search_url, "stale-kept", str(newest), detail=error)
+            return WebSourceStatus(search_url, "failed", detail=error)
+        if cached_files:
+            newest = max(cached_files, key=lambda path: path.stat().st_mtime)
+            return WebSourceStatus(
+                search_url, "empty", str(newest), detail="search lists no image URLs; cached copies kept"
+            )
+        return WebSourceStatus(search_url, "empty", detail="search lists no image URLs")
+    new_stems = [web_source_stem(url) for url in image_urls]
+    downloaded = 0
+    failures: list[str] = []
+    for url, stem in zip(image_urls, new_stems):
+        existing = _find_existing(cache_dir, stem)
+        if existing is not None:
+            continue
+        if cancelled is not None and cancelled():
+            raise WebSourceCancelled(f"cancelled before refreshing {url}")
+        data, extension, error = _download(url, fetcher)
+        if error is not None:
+            failures.append(error)
+            continue
+        assert data is not None and extension is not None  # guaranteed by _download
+        _atomic_write(cache_dir, f"{stem}{extension}", data)
+        downloaded += 1
+    for stem in old_stems - set(new_stems):
+        _delete_stem_files(cache_dir, stem)
+    _write_feed_sidecar(cache_dir, search_url, new_stems)
+    kept = len(new_stems) - downloaded - len(failures)
+    detail = f"{len(new_stems)} image(s) listed, {downloaded} downloaded, {kept} kept"
+    if failures:
+        detail += f", {len(failures)} failed: {failures[0]}"
+    return WebSourceStatus(search_url, "refreshed", detail=detail)
+
+
 def coerce_web_sources(value: Any) -> list[dict[str, str]]:
     """Normalize a config ``web_sources`` list: validate, de-dupe, bound count.
 
-    Entries keep one of the six provider types: ``url`` (direct image),
+    Entries keep one of the seven provider types: ``url`` (direct image),
     ``feed`` (RSS/Atom), ``wallhaven`` (search-listing URL), ``pixabay``
-    (search-listing URL), ``unsplash`` (search-listing URL), or ``flickr``
-    (search-listing URL). A wallhaven/pixabay/unsplash/flickr entry must
+    (search-listing URL), ``unsplash`` (search-listing URL), ``flickr``
+    (search-listing URL), or ``immich`` (search-listing URL). A
+    wallhaven/pixabay/unsplash/flickr/immich entry must
     point at its provider's search endpoint, otherwise it is dropped; any
     other unrecognized type is read as a direct image URL.
     """
@@ -1093,6 +1476,10 @@ def coerce_web_sources(value: Any) -> list[dict[str, str]]:
             if validate_flickr_url(url) is None:
                 continue
             kind = WEB_FLICKR_TYPE
+        elif item.get("type") == WEB_IMMICH_TYPE:
+            if validate_immich_url(url) is None:
+                continue
+            kind = WEB_IMMICH_TYPE
         elif item.get("type") == WEB_FEED_TYPE:
             kind = WEB_FEED_TYPE
         else:
@@ -1114,14 +1501,14 @@ def web_source_cached_count(cache_dir: Path, entry: dict[str, str]) -> int:
     """Count cache files currently held for one configured web source entry.
 
     A direct URL counts its own cached image; a feed or search (Wallhaven,
-    Pixabay, Unsplash, or Flickr) counts the cached pictures its sidecar
+    Pixabay, Unsplash, Flickr, or Immich) counts the cached pictures its sidecar
     still lists.
     Fail-open: a missing or unreadable cache directory reports zero, and
     callers treat zero as "not cached yet".
     """
     try:
         url = entry["url"]
-        if entry.get("type") in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE, WEB_UNSPLASH_TYPE, WEB_FLICKR_TYPE):
+        if entry.get("type") in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE, WEB_UNSPLASH_TYPE, WEB_FLICKR_TYPE, WEB_IMMICH_TYPE):
             stems = _read_feed_sidecar(_feed_sidecar_path(Path(cache_dir), url))
         else:
             stems = {web_source_stem(url)}
@@ -1137,7 +1524,7 @@ class CachedPicture:
     path: str
     name: str
     source_url: str | None
-    source_type: str  # "url" | "feed" | "wallhaven" | "pixabay" | "unsplash" | "flickr" | "orphan"
+    source_type: str  # "url" | "feed" | "wallhaven" | "pixabay" | "unsplash" | "flickr" | "immich" | "orphan"
     mtime: float
     size: int
 
@@ -1206,7 +1593,7 @@ def list_cached_pictures(
             url = entry.get("url")
             if not url:
                 continue
-            if entry.get("type") in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE, WEB_UNSPLASH_TYPE, WEB_FLICKR_TYPE):
+            if entry.get("type") in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE, WEB_UNSPLASH_TYPE, WEB_FLICKR_TYPE, WEB_IMMICH_TYPE):
                 kind = entry["type"]
                 try:
                     feed_stems = _read_feed_sidecar(_feed_sidecar_path(cache, url))
@@ -2036,6 +2423,7 @@ def refresh_web_sources(
     pixabay_key = str(getattr(profile, "pixabay_api_key", "") or "")
     unsplash_key = str(getattr(profile, "unsplash_api_key", "") or "")
     flickr_key = str(getattr(profile, "flickr_api_key", "") or "")
+    immich_key = str(getattr(profile, "immich_api_key", "") or "")
     cache_dir = web_source_cache_dir(Path(working_directory))
     if fetch is not None:
         fetcher = fetch
@@ -2057,6 +2445,7 @@ def refresh_web_sources(
             WEB_PIXABAY_TYPE,
             WEB_UNSPLASH_TYPE,
             WEB_FLICKR_TYPE,
+            WEB_IMMICH_TYPE,
         ):
             if entry["type"] == WEB_FEED_TYPE:
                 results.append(
@@ -2118,7 +2507,7 @@ def refresh_web_sources(
                         api_key=unsplash_key,
                     )
                 )
-            else:  # WEB_FLICKR_TYPE
+            elif entry["type"] == WEB_FLICKR_TYPE:
                 results.append(
                     _refresh_flickr_entry(
                         url,
@@ -2131,6 +2520,32 @@ def refresh_web_sources(
                         fetcher=fetcher,
                         feed_fetcher=feed_fetcher,
                         api_key=flickr_key,
+                    )
+                )
+            else:  # WEB_IMMICH_TYPE
+                # Unlike the other providers, Immich's picture downloads
+                # (the preview endpoint) require the key header too, so the
+                # injected test fetcher replaces both fetchers while the
+                # real path wraps each with the profile's key.
+                key_fetcher = (
+                    fetch
+                    if fetch is not None
+                    else _immich_preview_fetcher(immich_key, proxy=proxy)
+                )
+                results.append(
+                    _refresh_immich_entry(
+                        url,
+                        cache_dir,
+                        dry_run=dry_run,
+                        force_refresh=force_refresh,
+                        current=current,
+                        refresh_window=refresh_window,
+                        cancelled=cancelled,
+                        fetcher=key_fetcher,
+                        feed_fetcher=fetch
+                        if fetch is not None
+                        else _immich_listing_fetcher(immich_key, proxy=proxy),
+                        api_key=immich_key,
                     )
                 )
             continue
@@ -2169,7 +2584,8 @@ def refresh_web_sources(
 def _prune_web_source_cache(cache_dir: Path, entries: list[dict[str, str]]) -> None:
     """Drop cache files whose sources are no longer configured.
 
-    Feed and search (Wallhaven/Pixabay) image files are only pruned through
+    Feed and search (Wallhaven/Pixabay/Unsplash/Flickr/Immich) image files are
+    only pruned through
     their owning source's sidecar: a removed source loses its sidecar and
     every image it listed. Unrelated files (other extensions, temp
     artifacts) are never touched.
@@ -2182,7 +2598,7 @@ def _prune_web_source_cache(cache_dir: Path, entries: list[dict[str, str]]) -> N
     live_feed_stems = {
         web_source_stem(entry["url"])
         for entry in entries
-        if entry["type"] in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE, WEB_UNSPLASH_TYPE, WEB_FLICKR_TYPE)
+        if entry["type"] in (WEB_FEED_TYPE, WEB_WALLHAVEN_TYPE, WEB_PIXABAY_TYPE, WEB_UNSPLASH_TYPE, WEB_FLICKR_TYPE, WEB_IMMICH_TYPE)
     }
     sidecar_paths = [
         path for path in all_entries if path.is_file() and _FEED_SIDECAR_RE.match(path.name)
