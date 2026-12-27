@@ -1185,7 +1185,7 @@ class SettingsApp(tk.Tk):
 
         web_frame = ttk.LabelFrame(
             self.sources_tab,
-            text="Web picture sources — direct image URLs, RSS/Atom feeds, Wallhaven, Pixabay, Unsplash, Flickr and Immich searches (http/https), cached in the working folder",
+            text="Web picture sources — URLs, feeds, and Wallhaven, Pixabay, Unsplash, Flickr, or Immich searches (http/https), cached in the working folder",
         )
         web_frame.pack(fill=tk.X)
         self._web_sources_display: list[tuple[str, str]] = []
@@ -1247,35 +1247,39 @@ class SettingsApp(tk.Tk):
         web_key_row.pack(fill=tk.X)
         # One row carries all four keyed providers' groups (label + key
         # entry + add button each): a second key row would push the pinned
-        # 944x668 geometry over the Sources page's budget, and all keys
-        # live and clear on the same page anyway. The labels stay short
-        # ("X key:") and the entries are width=1 with fill=X expand, so
-        # the four groups keep the row inside the pinned 944 px width even
-        # under CI's wider font metrics (the entries absorb the slack);
-        # the dialogs and the help topic explain that each field holds the
-        # provider's free API key.
-        ttk.Label(web_key_row, text="Pixabay key:").pack(side=tk.LEFT)
+        # 944x668 geometry over the Sources page's vertical budget, and all
+        # keys live and clear on the same page anyway. The labels are the
+        # bare provider names (each entry sits between its label and the
+        # same-named add button, so the field's meaning is unambiguous; the
+        # dialogs and help topic explain that each field holds the
+        # provider's free API key) and the entries are width=1 with
+        # fill=X expand, keeping the four groups inside the pinned 944 px
+        # width under CI's wider font metrics (the entries absorb the
+        # slack). The labelframe title is kept at or under the v0.2.62
+        # length so it does not push the window's requested width over the
+        # pinned 1120 px target under CI metrics.
+        ttk.Label(web_key_row, text="Pixabay").pack(side=tk.LEFT)
         self.pixabay_api_key_entry = ttk.Entry(web_key_row, textvariable=self.pixabay_api_key_var, width=1)
         self.pixabay_api_key_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(2, 0))
         self.web_add_pixabay_button = ttk.Button(
             web_key_row, text="Pixabay", command=self._add_pixabay_search
         )
         self.web_add_pixabay_button.pack(side=tk.LEFT, padx=(2, 0))
-        ttk.Label(web_key_row, text="Unsplash key:").pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Label(web_key_row, text="Unsplash").pack(side=tk.LEFT, padx=(8, 0))
         self.unsplash_api_key_entry = ttk.Entry(web_key_row, textvariable=self.unsplash_api_key_var, width=1)
         self.unsplash_api_key_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(2, 0))
         self.web_add_unsplash_button = ttk.Button(
             web_key_row, text="Unsplash", command=self._add_unsplash_search
         )
         self.web_add_unsplash_button.pack(side=tk.LEFT, padx=(2, 0))
-        ttk.Label(web_key_row, text="Flickr key:").pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Label(web_key_row, text="Flickr").pack(side=tk.LEFT, padx=(8, 0))
         self.flickr_api_key_entry = ttk.Entry(web_key_row, textvariable=self.flickr_api_key_var, width=1)
         self.flickr_api_key_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(2, 0))
         self.web_add_flickr_button = ttk.Button(
             web_key_row, text="Flickr", command=self._add_flickr_search
         )
         self.web_add_flickr_button.pack(side=tk.LEFT, padx=(2, 0))
-        ttk.Label(web_key_row, text="Immich key:").pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Label(web_key_row, text="Immich").pack(side=tk.LEFT, padx=(8, 0))
         self.immich_api_key_entry = ttk.Entry(web_key_row, textvariable=self.immich_api_key_var, width=1)
         self.immich_api_key_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(2, 0))
         self.web_add_immich_button = ttk.Button(
