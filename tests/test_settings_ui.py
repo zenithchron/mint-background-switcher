@@ -706,6 +706,157 @@ def test_settings_click_on_dimmed_rows_and_tab_traversal_across_rows(monkeypatch
         assert app.notebook.select() == str(app.conditions_tab)
     finally:
         app.destroy()
+        del app
+        gc.collect()
+
+
+_TRAVERSABLE_CLASSES = (
+    "TEntry",
+    "TCombobox",
+    "TButton",
+    "TCheckbutton",
+    "TRadiobutton",
+    "TSpinbox",
+    "Treeview",
+    "Listbox",
+    "Scale",
+    "OptionMenu",
+)
+
+
+def _control_is_disabled(widget):
+    try:
+        return "disabled" in str(widget.state())
+    except Exception:
+        pass
+    try:
+        return str(widget.cget("state")) == "disabled"
+    except Exception:
+        return False
+
+
+def _traversabel_descendants(widget, found=None):
+    if found is None:
+        found = {}
+    for child in widget.winfo_children():
+        if (
+            child.winfo_class() in _TRAVERSABLE_CLASSES
+            and child.winfo_ismapped()
+            and not _control_is_disabled(child)
+        ):
+            found[str(child)] = child
+        _traversabel_descendants(child, found)
+    return found
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_ctrl_tab_switches_pages_from_any_focus_location(monkeypatch, tmp_path):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    app = settings_ui.SettingsApp()
+    try:
+        top_row, bottom_row = app.notebook.rows
+        # The page switch must work from wherever the keyboard focus is:
+        # a page control, an inner row notebook (the state right after a
+        # tab click), the two-row frame, or the window itself.
+        focus_targets = (
+            app.min_image_size_entry,
+            app.web_reveal_button,
+            top_row,
+            bottom_row,
+            app.notebook,
+            app,
+        )
+        for target in focus_targets:
+            app.notebook.select(app.sources_tab)
+            app.update_idletasks()
+            app.update()
+            target.focus_set()
+            app.update()
+            app.event_generate("<Control-Tab>")
+            app.update()
+            assert app.notebook.select() == str(app.layout_tab), (
+                f"Ctrl+Tab from {target!r} did not advance exactly one page"
+            )
+            # Physical Shift+Tab: X11 delivers it as ISO_Left_Tab with
+            # Shift|Control state (0x5).
+            app.notebook.select(app.layout_tab)
+            app.update_idletasks()
+            app.update()
+            target.focus_set()
+            app.update()
+            app.event_generate("<Key>", keysym="Tab", state=5)
+            app.update()
+            assert app.notebook.select() == str(app.sources_tab), (
+                f"Ctrl+Shift+Tab from {target!r} did not go back one page"
+            )
+    finally:
+        app.destroy()
+        del app
+        gc.collect()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_tab_traversal_reaches_every_enabled_control_on_every_page(monkeypatch, tmp_path):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    app = settings_ui.SettingsApp()
+    try:
+        pages = (
+            ("sources", app.sources_tab),
+            ("layout", app.layout_tab),
+            ("overlays", app.overlays_tab),
+            ("rotation", app.rotation_tab),
+            ("conditions", app.conditions_tab),
+            ("excluded", app.excluded_tab),
+            ("collections", app.collections_tab),
+            ("storage", app.storage_tab),
+            ("about", app.about_tab),
+        )
+        for name, page in pages:
+            app.notebook.select(page)
+            app.update_idletasks()
+            app.update()
+            expected = _traversabel_descendants(page)
+            page.focus_set()
+            app.update()
+            chain = []
+            closed = False
+            for _ in range(80):
+                app.event_generate("<Tab>", when="now")
+                app.update_idletasks()
+                app.update()
+                focused = app.focus_get()
+                if focused is None:
+                    break
+                key = str(focused)
+                if not chain:
+                    chain.append(key)
+                    continue
+                if key == chain[0]:
+                    closed = True
+                    break
+                if key in chain:
+                    break
+                chain.append(key)
+            assert closed, f"the Tab cycle on the {name} page did not close after 80 steps"
+            visited = set(chain)
+            missing = []
+            for path, widget in expected.items():
+                if path in visited:
+                    continue
+                try:
+                    label = str(widget.cget("text"))[:32]
+                except Exception:
+                    label = ""
+                missing.append(f"{widget.winfo_class()} {label!r} {path}")
+            assert not missing, f"Tab traversal on the {name} page never reaches: {missing}"
+    finally:
+        app.destroy()
+        del app
+        gc.collect()
 
 
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")

@@ -4,6 +4,12 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.64] - 2026-12-28
+
+### Fixed
+
+- `Ctrl+Tab` / `Ctrl+Shift+Tab` Settings page switching now works no matter which control has the keyboard focus. The bindings lived only on the tab bar widgets, so while focus sat inside a page — a field being typed in, or the control a user just clicked — the keys did nothing, and the README's documented page-switching behavior was only true from the tab bar itself. The keys now advance to the next page (and return with Shift, including X11's physical Shift+Tab) from any page control, either tab row, the tab bar frame, or the window itself, with exactly one page change per keypress (roadmap 1.6 keyboard polish). Added forced 944×668 Xvfb coverage for the switch from each focus location and a per-page Tab-traversal check that the focus cycle closes and reaches every currently enabled control on each of the nine pages, so a future focus trap or unreachable control fails the suite instead of shipping. Bumped the package version to `0.2.64`.
+
 ## [0.2.63] - 2026-12-27
 
 ### Added

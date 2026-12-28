@@ -437,7 +437,8 @@ class TwoRowNotebook(ttk.Frame):
     ``select()``, ``select(page)``, ``tabs()``, ``tab(page, option)``
     and ``enable_traversal()``. Keyboard traversal (Ctrl+Tab /
     Ctrl+Shift+Tab) cycles through all pages in the canonical tab
-    order, exactly like a single notebook did.
+    order, exactly like a single notebook did, no matter which control
+    currently has the keyboard focus.
     """
 
     DIM_STYLE = "MbsDimmedTabRow.TNotebook"
@@ -479,11 +480,28 @@ class TwoRowNotebook(ttk.Frame):
         self._row_sel: dict[int, str] = {}
         self.current: Any = None
         self._traversal_ready = False
-        self.bind("<Control-Tab>", lambda _event: self._cycle(1))
-        self.bind("<Control-Shift-Tab>", lambda _event: self._cycle(-1))
+        self.bind("<Control-Tab>", self._cycle_forward)
+        self.bind("<Control-Shift-Tab>", self._cycle_backward)
         # X11 reports Shift+Tab as the ISO_Left_Tab keysym; bind both so the
         # reverse traversal works on X11, Wayland, and macOS alike.
-        self.bind("<Control-Shift-ISO_Left_Tab>", lambda _event: self._cycle(-1))
+        self.bind("<Control-Shift-ISO_Left_Tab>", self._cycle_backward)
+
+    def _cycle_forward(self, _event: "tk.Event") -> str:
+        """Advance to the next page and stop the event chain.
+
+        Returning "break" prevents a toplevel-level traversal binding from
+        cycling a second time when the focused widget already handles the
+        key (the two-row frame or one of the inner row notebooks).
+        """
+
+        self._cycle(1)
+        return "break"
+
+    def _cycle_backward(self, _event: "tk.Event") -> str:
+        """Return to the previous page and stop the event chain."""
+
+        self._cycle(-1)
+        return "break"
 
     @property
     def rows(self) -> tuple[ttk.Notebook, ttk.Notebook]:
@@ -574,9 +592,19 @@ class TwoRowNotebook(ttk.Frame):
             # click, keyboard focus is on the inner notebook, and real key
             # events are delivered to the focused window, whose bindtags do
             # not include intermediate frames.
-            notebook.bind("<Control-Tab>", lambda _event: self._cycle(1))
-            notebook.bind("<Control-Shift-Tab>", lambda _event: self._cycle(-1))
-            notebook.bind("<Control-Shift-ISO_Left_Tab>", lambda _event: self._cycle(-1))
+            notebook.bind("<Control-Tab>", self._cycle_forward)
+            notebook.bind("<Control-Shift-Tab>", self._cycle_backward)
+            notebook.bind("<Control-Shift-ISO_Left_Tab>", self._cycle_backward)
+        # A toplevel-level binding is the only place every focused control
+        # (page entries, buttons, and the window itself) shares: a binding
+        # on the two-row frame or the row notebooks never fires while focus
+        # sits inside a page, which is where keyboard users actually are.
+        # The handlers return "break", so pages, rows, and the frame keep
+        # exactly one advance per keypress instead of double-cycling.
+        toplevel = self.winfo_toplevel()
+        toplevel.bind("<Control-Tab>", self._cycle_forward)
+        toplevel.bind("<Control-Shift-Tab>", self._cycle_backward)
+        toplevel.bind("<Control-Shift-ISO_Left_Tab>", self._cycle_backward)
         if self.current is None and self._order:
             self._set_current(self._order[0])
 
