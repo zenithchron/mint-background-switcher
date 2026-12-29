@@ -157,6 +157,21 @@ SETTINGS_WINDOW_SCREEN_MARGIN_Y = 100
 # Maximum characters shown in the settings status line; longer results are
 # flattened to one line and truncated with an ellipsis.
 STATUS_TEXT_LIMIT = 120
+# Maximum characters for page-level status labels (collection download
+# progress, no-draw-zone and exclusion messages, update status). Longer
+# values — e.g. a long downloaded file name — are elided with a trailing
+# ellipsis so the window's requested size never grows with user data.
+PAGE_STATUS_TEXT_LIMIT = 120
+# The Updates & About status label shares its row with the update buttons,
+# so it gets the tightest cap to keep that row inside the pinned width.
+UPDATE_STATUS_TEXT_LIMIT = 80
+# Path-bearing status lines (export/import results) may keep more
+# characters; their labels wrap inside a fixed-width box, so only the line
+# count — and with it the requested height — is bounded.
+PATH_STATUS_TEXT_LIMIT = 200
+# Profile names are user-entered and unbounded. The scope labels that repeat
+# the name on every page elide it so a long name cannot resize the window.
+PROFILE_NAME_DISPLAY_LIMIT = 60
 PROJECT_URL = "https://github.com/zenithchron/mint-background-switcher"
 WORKING_DIRECTORY_STATUS_PATH_LIMIT = 64
 # Read-only source row columns (structured source management, roadmap increment 4).
@@ -252,6 +267,20 @@ def _excluded_count_status(count: int, action: str | None = None) -> str:
     if action == "cleared":
         return f"Cleared {count} {label} from the never-show-again list."
     return f"{count} {label} will never show again for this profile."
+
+
+def _elide(text: str, limit: int) -> str:
+    """Bound a status string for display, truncating with an ellipsis.
+
+    Values at or under the limit pass through unchanged. Longer values keep
+    their beginning (status messages start with the action) and end with a
+    single ellipsis character, so the result never exceeds the limit and the
+    truncation is visible.
+    """
+    text = str(text)
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…"
 
 
 def _active_working_directory_status(path: str | Path) -> str:
@@ -930,6 +959,18 @@ class SettingsApp(tk.Tk):
         self._operation_results: queue.Queue[tuple[str, Any, Exception | None]] = queue.Queue()
         self.detected_monitors = detect_monitors()
         self._build()
+        # Bounded status text (roadmap increment 6, step 3): a long path,
+        # downloaded file name, or profile name must never resize the window.
+        # Capping before the initial geometry pass keeps the requested size
+        # bounded from the first frame.
+        self._cap_status_variable(self.update_status_var, UPDATE_STATUS_TEXT_LIMIT)
+        self._cap_status_variable(self.collections_status_var, PAGE_STATUS_TEXT_LIMIT)
+        self._cap_status_variable(self.status_var, STATUS_TEXT_LIMIT)
+        self._cap_status_variable(self.no_draw_zones_status_var, PAGE_STATUS_TEXT_LIMIT)
+        self._cap_status_variable(self.excluded_status_var, PAGE_STATUS_TEXT_LIMIT)
+        self._cap_status_variable(self.web_proxy_status_var, PAGE_STATUS_TEXT_LIMIT)
+        self._cap_status_variable(self.working_status_var, PATH_STATUS_TEXT_LIMIT)
+        self._cap_status_variable(self.backup_status_var, PATH_STATUS_TEXT_LIMIT)
         self.profile_var.trace_add("write", self._refresh_profile_scope_labels)
         self.mode_var.trace_add("write", self._refresh_layout_workspace)
         self.postcard_span_var.trace_add("write", self._refresh_postcard_count_label)
@@ -2257,11 +2298,18 @@ class SettingsApp(tk.Tk):
         )
         self.collections_cancel_button.pack(side=tk.LEFT, padx=6)
         self.collections_cancel_button.state(["disabled"])
+        # wraplength=220 keeps the action row's requested width inside the
+        # pinned 1120 px target even when the status fills its box (a long
+        # downloaded file name): the row already carries the 470 px
+        # add-to-profile checkbutton plus both download buttons. The label
+        # still gets every spare pixel the row has left (it is packed last),
+        # and the text is elided by PAGE_STATUS_TEXT_LIMIT, so the row only
+        # grows a line or two in height instead of resizing the window.
         ttk.Label(
             collection_actions,
             textvariable=self.collections_status_var,
             justify=tk.LEFT,
-            wraplength=600,
+            wraplength=220,
         ).pack(side=tk.LEFT, padx=(8, 0))
         automatic.columnconfigure(1, weight=1)
 
@@ -2420,12 +2468,18 @@ class SettingsApp(tk.Tk):
         self._refresh_update_status()
 
     def _refresh_profile_scope_labels(self, *_args: object) -> None:
-        """Keep profile-scoped pages and collection targeting explicit."""
+        """Keep profile-scoped pages and collection targeting explicit.
 
+        The profile name is user-entered and unbounded, so the display
+        elides it (roadmap increment 6, step 3): a long name must not
+        resize the window. The selector and the saved config keep the
+        full name.
+        """
         profile_name = self.profile_var.get().strip() or "selected profile"
-        self.profile_scope_var.set(f"Profile settings for “{profile_name}”")
+        display_name = _elide(profile_name, PROFILE_NAME_DISPLAY_LIMIT)
+        self.profile_scope_var.set(f"Profile settings for “{display_name}”")
         self.collections_profile_scope_var.set(
-            f"Optional source setup targets the selected profile: “{profile_name}”."
+            f"Optional source setup targets the selected profile: “{display_name}”."
         )
 
     def _set_status(self, text: str) -> None:
@@ -2439,9 +2493,24 @@ class SettingsApp(tk.Tk):
         flat = " ".join(
             part for part in (line.strip() for line in str(text).splitlines()) if part
         )
-        if len(flat) > STATUS_TEXT_LIMIT:
-            flat = flat[: STATUS_TEXT_LIMIT - 1].rstrip() + "…"
-        self.status_var.set(flat or "Done.")
+        self.status_var.set(_elide(flat, STATUS_TEXT_LIMIT) or "Done.")
+
+    def _cap_status_variable(self, var: tk.StringVar, limit: int) -> None:
+        """Keep one status variable's text bounded no matter who sets it.
+
+        A write trace elides over-long values in place, so every current and
+        future call site shares the same bound without wrapping each set.
+        The elided value never exceeds the limit, so the trace's own write
+        is a no-op and cannot recurse. The current value is enforced once
+        up front because it may have been set before the trace existed.
+        """
+        var.trace_add("write", lambda *_args: self._enforce_status_cap(var, limit))
+        self._enforce_status_cap(var, limit)
+
+    def _enforce_status_cap(self, var: tk.StringVar, limit: int) -> None:
+        text = var.get()
+        if len(text) > limit:
+            var.set(_elide(text, limit))
 
     def _select_layout(self, layout: str) -> None:
         """Show the workspace for a user-selected pending layout without saving it."""

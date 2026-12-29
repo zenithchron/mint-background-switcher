@@ -4,6 +4,12 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.65] - 2026-12-29
+
+### Fixed
+
+- Long user data no longer resizes the Settings window (roadmap 1.6, 1024×768 polish). A long path — a deep export directory or a working folder on a long-named mount — a long public-collection file name, or a long profile name could inflate the window's requested size well past its pinned geometry: with one very long downloaded file name the Collections page alone requested a window ~300 px wider than the target on a 1024×768 screen, pushing the window off usable space. Every Settings status line now elides over-long values in place with a trailing ellipsis at a per-context limit — collection download progress, no-draw-zone and exclusion messages, and proxy status keep 120 characters, the update status line keeps 80 (it shares its row with the update buttons), and path-bearing lines such as export/import results keep 200. The profile name shown in the scope labels on each page elides at 60 characters while the profile selector and saved settings keep the full name, and the Collections download status label now wraps in a smaller fixed box so that action row stays inside the window width without shrinking its buttons. Values that fit are displayed byte-identically to before, and a fresh full profile name, path, or file name can no longer change the window size on any of the nine pages. Added Xvfb coverage for every cap plus a nine-page requested-geometry invariant under realistic long values, including the 944×668 minimum window. Bumped the package version to `0.2.65`.
+
 ## [0.2.64] - 2026-12-28
 
 ### Fixed

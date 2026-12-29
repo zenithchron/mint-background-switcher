@@ -149,6 +149,146 @@ def test_active_working_directory_status_bounds_long_paths_and_preserves_identit
     assert f"{active_text[-right:]} - source images remain" in status
 
 
+def test_elide_bounds_status_text():
+    assert settings_ui._elide("short text", 120) == "short text"
+    at_limit = "x" * 120
+    assert settings_ui._elide(at_limit, 120) == at_limit
+
+    elided = settings_ui._elide("y" * 121, 120)
+    assert len(elided) == 120
+    assert elided.endswith("…")
+    assert elided == "y" * 119 + "…"
+
+    # trailing whitespace is trimmed before the ellipsis is appended
+    padded = settings_ui._elide("word " * 100, 50)
+    assert len(padded) == 50
+    assert padded.endswith("…")
+    assert not padded[:-1].endswith(" ")
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_settings_status_variables_elide_long_values(monkeypatch, tmp_path):
+    """Every page status variable enforces its cap no matter who sets it."""
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "working"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    app = settings_ui.SettingsApp()
+
+    try:
+        app.collections_status_var.set("Downloading 1/1: " + "name-" * 100 + "end.jpg")
+        assert len(app.collections_status_var.get()) == settings_ui.PAGE_STATUS_TEXT_LIMIT
+        assert app.collections_status_var.get().endswith("…")
+
+        app.backup_status_var.set("Exported 3 profiles to " + "/deep/" * 100 + "export.json")
+        assert len(app.backup_status_var.get()) == settings_ui.PATH_STATUS_TEXT_LIMIT
+        assert app.backup_status_var.get().endswith("…")
+
+        app.update_status_var.set("u" * 300)
+        assert len(app.update_status_var.get()) == settings_ui.UPDATE_STATUS_TEXT_LIMIT
+
+        app.no_draw_zones_status_var.set("z" * 300)
+        assert len(app.no_draw_zones_status_var.get()) == settings_ui.PAGE_STATUS_TEXT_LIMIT
+
+        app.excluded_status_var.set("e" * 300)
+        assert len(app.excluded_status_var.get()) == settings_ui.PAGE_STATUS_TEXT_LIMIT
+
+        app.web_proxy_status_var.set("p" * 300)
+        assert len(app.web_proxy_status_var.get()) == settings_ui.PAGE_STATUS_TEXT_LIMIT
+
+        app.working_status_var.set("Active: " + "/segment/" * 100 + "tail")
+        assert len(app.working_status_var.get()) == settings_ui.PATH_STATUS_TEXT_LIMIT
+
+        # short values pass through untouched (download progress test values
+        # in the suite must keep matching exactly)
+        app.collections_status_var.set("Downloading 1/10: Nebula")
+        assert app.collections_status_var.get() == "Downloading 1/10: Nebula"
+        app.backup_status_var.set("Settings reset to the factory defaults.")
+        assert app.backup_status_var.get() == "Settings reset to the factory defaults."
+    finally:
+        app.destroy()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_long_status_text_keeps_settings_window_bounded(monkeypatch, tmp_path):
+    """Long paths, file names, and profile names must not resize the window.
+
+    Roadmap increment 6, step 3: with realistic long values on every
+    dynamic status surface, the window's requested size stays inside the
+    target window on all nine pages.
+    """
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv(
+        "MBS_CACHE_DIR",
+        str(tmp_path / ("working-files-" + ("long-path-segment-" * 24))),
+    )
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    app = settings_ui.SettingsApp()
+
+    try:
+        long_work = "/mnt/media/" + "very-long-media-label/" * 10 + "Wallpapers 2026"
+        long_name = "an-extremely-long-descriptive-photograph-" + "x" * 120 + ".jpg"
+        long_export = "/home/user/" + "deep-export-folder/" * 8 + "mbs-export.json"
+        # The raw long path (bypassing the per-path elision helper) must
+        # still be bounded by the status-variable cap.
+        app.working_status_var.set(f"Active: {long_work} - source images remain in their original folders.")
+        app.collections_status_var.set(f"Downloading 12/25: {long_name}")
+        app.backup_status_var.set(f"Exported 3 profiles to {long_export}")
+        app.profile_var.set("P" * 150)
+
+        for page_attr in (
+            "sources_tab",
+            "layout_tab",
+            "overlays_tab",
+            "rotation_tab",
+            "conditions_tab",
+            "excluded_tab",
+            "collections_tab",
+            "storage_tab",
+            "about_tab",
+        ):
+            app.notebook.select(getattr(app, page_attr))
+            app.update_idletasks()
+            app.update()
+            assert app.winfo_reqwidth() <= settings_ui.SETTINGS_WINDOW_TARGET_WIDTH, page_attr
+            assert app.winfo_reqheight() <= settings_ui.SETTINGS_WINDOW_TARGET_HEIGHT, page_attr
+
+        # The profile name is unbounded user input; the scope labels elide it
+        # while the selector keeps the full name.
+        scope = app.profile_scope_var.get()
+        assert scope.startswith("Profile settings for “P")
+        assert scope.endswith("”")
+        assert len(scope) <= len("Profile settings for “”") + settings_ui.PROFILE_NAME_DISPLAY_LIMIT
+        collections_scope = app.collections_profile_scope_var.get()
+        assert collections_scope.endswith("”.")
+        assert len(collections_scope) <= (
+            len("Optional source setup targets the selected profile: “”.")
+            + settings_ui.PROFILE_NAME_DISPLAY_LIMIT
+        )
+
+        # The collections action row carries the checkbutton and both
+        # download buttons plus the status label: with a long downloaded
+        # file name the row must stay inside the pinned width and the
+        # buttons must keep their full requested size.
+        app.notebook.select(app.collections_tab)
+        app.update_idletasks()
+        app.update()
+        assert len(app.collections_status_var.get()) == settings_ui.PAGE_STATUS_TEXT_LIMIT
+        assert app.collections_download_button.winfo_width() >= app.collections_download_button.winfo_reqwidth()
+        assert app.collections_cancel_button.winfo_width() >= app.collections_cancel_button.winfo_reqwidth()
+
+        # Pinned minimum geometry: the same long values must not push the
+        # collections page past the 944x668 window either.
+        app.minsize(944, 668)
+        app.geometry("944x668+40+33")
+        app.update_idletasks()
+        app.update()
+        assert app.collections_download_button.winfo_width() >= app.collections_download_button.winfo_reqwidth()
+        assert app.collections_download_button.winfo_ismapped()
+        assert app.collections_cancel_button.winfo_ismapped()
+    finally:
+        app.destroy()
+
+
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
 def test_profile_context_stays_visible_on_every_settings_page(monkeypatch, tmp_path):
     monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
