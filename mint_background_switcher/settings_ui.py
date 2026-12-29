@@ -2298,18 +2298,20 @@ class SettingsApp(tk.Tk):
         )
         self.collections_cancel_button.pack(side=tk.LEFT, padx=6)
         self.collections_cancel_button.state(["disabled"])
-        # wraplength=220 keeps the action row's requested width inside the
+        # wraplength=160 keeps the action row's requested width inside the
         # pinned 1120 px target even when the status fills its box (a long
         # downloaded file name): the row already carries the 470 px
-        # add-to-profile checkbutton plus both download buttons. The label
-        # still gets every spare pixel the row has left (it is packed last),
-        # and the text is elided by PAGE_STATUS_TEXT_LIMIT, so the row only
+        # add-to-profile checkbutton plus both download buttons, and CI font
+        # metrics inflate the row ~80 px beyond local, so the box leaves a
+        # comfortable margin (roadmap increment 6, step 3). The label still
+        # gets every spare pixel the row has left (it is packed last), and
+        # the text is elided by PAGE_STATUS_TEXT_LIMIT, so the row only
         # grows a line or two in height instead of resizing the window.
         ttk.Label(
             collection_actions,
             textvariable=self.collections_status_var,
             justify=tk.LEFT,
-            wraplength=220,
+            wraplength=160,
         ).pack(side=tk.LEFT, padx=(8, 0))
         automatic.columnconfigure(1, weight=1)
 
