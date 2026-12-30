@@ -889,6 +889,51 @@ def _traversabel_descendants(widget, found=None):
     return found
 
 
+_INPUT_WIDGET_CLASSES = ("TEntry", "TCombobox", "TSpinbox", "Scale", "OptionMenu")
+
+
+def _label_text(widget):
+    try:
+        return str(widget.cget("text")).strip()
+    except Exception:
+        return ""
+
+
+def _has_screen_reader_label(widget):
+    """Whether assistive technology can announce a name for this input.
+
+    Tk has no explicit label association: a screen reader (Orca via
+    AT-SPI) reads the text near the widget in reading order. In this app
+    that means a label in the input's own container, or one level up: a
+    plain label with text, or a check/radio button whose text ends in a
+    colon (the input holds that condition's value).
+    """
+    toplevel = widget.winfo_toplevel()
+    containers = []
+    for candidate in (widget.master, getattr(widget.master, "master", None)):
+        if candidate is not None and candidate.winfo_toplevel() is toplevel:
+            containers.append(candidate)
+    for container in containers:
+        for child in container.winfo_children():
+            cls = child.winfo_class()
+            if cls == "TLabel" and _label_text(child):
+                return True
+            if cls in ("TCheckbutton", "TRadiobutton") and _label_text(child).endswith(":"):
+                return True
+    return False
+
+
+def _unlabeled_inputs(root, found=None):
+    """Input controls under root that a screen reader would announce unnamed."""
+    if found is None:
+        found = {}
+    if root.winfo_class() in _INPUT_WIDGET_CLASSES and not _has_screen_reader_label(root):
+        found[str(root)] = root
+    for child in root.winfo_children():
+        _unlabeled_inputs(child, found)
+    return found
+
+
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
 def test_ctrl_tab_switches_pages_from_any_focus_location(monkeypatch, tmp_path):
     monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
@@ -993,6 +1038,113 @@ def test_tab_traversal_reaches_every_enabled_control_on_every_page(monkeypatch, 
                     label = ""
                 missing.append(f"{widget.winfo_class()} {label!r} {path}")
             assert not missing, f"Tab traversal on the {name} page never reaches: {missing}"
+    finally:
+        app.destroy()
+        del app
+        gc.collect()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_every_settings_input_has_a_screen_reader_label(monkeypatch, tmp_path):
+    """Every input field in the Settings window carries meaning for assistive technology.
+
+    Roadmap increment 6 (responsive and accessible polish): a screen
+    reader announces a Tk input by the text near it, so every input on
+    every page and layout panel — plus the persistent profile strip and
+    footer — needs a label in its own or parent container.
+    """
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    app = settings_ui.SettingsApp()
+    try:
+        # All layout panels coexist in the widget tree (hidden until
+        # selected), so one structural walk per page covers every panel.
+        pages = (
+            app.sources_tab,
+            app.layout_tab,
+            app.overlays_tab,
+            app.rotation_tab,
+            app.conditions_tab,
+            app.excluded_tab,
+            app.collections_tab,
+            app.storage_tab,
+            app.about_tab,
+        )
+        violations = {}
+        for page in pages:
+            violations.update(_unlabeled_inputs(page))
+        # The profile strip and the footer share one persistent frame.
+        violations.update(_unlabeled_inputs(app.profile_context_frame))
+        assert not violations, "inputs without a screen-reader label: " + ", ".join(
+            f"{w.winfo_class()} {path}" for path, w in violations.items()
+        )
+
+        # The two fields that were bare before 0.2.66: the URL entry now
+        # has its own "URL:" label, and the night window reads
+        # "from HH:MM to HH:MM".
+        url_row = app.web_url_entry.master
+        assert any(
+            child.winfo_class() == "TLabel" and _label_text(child) == "URL:"
+            for child in url_row.winfo_children()
+        )
+        night_row = app.night_start_entry.master
+        night_labels = [
+            _label_text(child) for child in night_row.winfo_children() if child.winfo_class() == "TLabel"
+        ]
+        assert "from" in night_labels and "to" in night_labels
+    finally:
+        app.destroy()
+        del app
+        gc.collect()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_web_source_dialogs_label_every_input(monkeypatch, tmp_path):
+    """The five web-source dialogs must label every input the same way."""
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    # Keep the dialogs open so the test can walk them; wait_window would
+    # block until a user clicks, and no test user will.
+    monkeypatch.setattr(tk.Toplevel, "wait_window", lambda self: None)
+    app = settings_ui.SettingsApp()
+    try:
+        # The keyed providers point at the key field instead of opening
+        # a dialog unless a key is stored.
+        for key_var in (
+            app.pixabay_api_key_var,
+            app.unsplash_api_key_var,
+            app.flickr_api_key_var,
+            app.immich_api_key_var,
+        ):
+            key_var.set("dialog-label-probe-key")
+        openers = (
+            ("Wallhaven", app._add_wallhaven_search),
+            ("Pixabay", app._add_pixabay_search),
+            ("Unsplash", app._add_unsplash_search),
+            ("Flickr", app._add_flickr_search),
+            ("Immich", app._add_immich_search),
+        )
+        for name, opener in openers:
+            opener()
+            app.update_idletasks()
+            app.update()
+            dialogs = [toplevel for toplevel in app.winfo_children() if isinstance(toplevel, tk.Toplevel)]
+            assert len(dialogs) == 1, f"{name}: expected exactly one open dialog, found {len(dialogs)}"
+            dialog = dialogs[0]
+            violations = _unlabeled_inputs(dialog)
+            assert not violations, (
+                f"{name} dialog inputs without a screen-reader label: "
+                + ", ".join(f"{w.winfo_class()} {path}" for path, w in violations.items())
+            )
+            try:
+                dialog.grab_release()
+            except tk.TclError:
+                pass
+            dialog.destroy()
+            app.update_idletasks()
+            app.update()
     finally:
         app.destroy()
         del app

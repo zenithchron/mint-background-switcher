@@ -1277,9 +1277,12 @@ class SettingsApp(tk.Tk):
         # width=1 keeps the row's minimum demand low enough for the pinned
         # 944x668 geometry under CI font metrics (clam theme) with seven
         # buttons on the row; the entry is fill=X expand=True so it still
-        # expands to fill the row on every real display.
+        # expands to fill the row on every real display. The "URL:" label
+        # gives screen readers a name for the field (before 0.2.66 the
+        # entry had no label at all and was announced as a bare entry).
+        ttk.Label(web_entry_row, text="URL:").pack(side=tk.LEFT, padx=(0, 4))
         self.web_url_entry = ttk.Entry(web_entry_row, width=1)
-        self.web_url_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.web_url_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
         self.web_add_url_button = ttk.Button(
             web_entry_row, text="Add URL", command=lambda: self._add_web_source_from_entry(WEB_SOURCE_TYPE)
         )
@@ -1824,6 +1827,10 @@ class SettingsApp(tk.Tk):
         ttk.Label(rotation_schedule, text="Night window:").grid(row=4, column=0, sticky="w", padx=(20, 0))
         night_window_frame = ttk.Frame(rotation_schedule)
         night_window_frame.grid(row=4, column=1, sticky="w", padx=5)
+        # "from"/"to" label each time entry: before 0.2.66 only the "to"
+        # between the two fields existed, so screen readers announced the
+        # start field as a bare entry.
+        ttk.Label(night_window_frame, text="from").pack(side=tk.LEFT, padx=(0, 6))
         self.night_start_entry = ttk.Entry(night_window_frame, textvariable=self.night_start_var, width=6)
         self.night_start_entry.pack(side=tk.LEFT)
         ttk.Label(night_window_frame, text="to").pack(side=tk.LEFT, padx=(6, 6))

@@ -123,6 +123,8 @@
 4. Add representative 2560×1440, 1366×768, 1280×720, 1024×768, and multi-monitor seam smokes.
 5. Capture and inspect final General/Sources/Layout/Application screenshots before release.
 
+**Status:** In progress. Nonmodal status feedback (step 5 of Increment 5's status-area deferral) shipped in `0.2.35`; step 2's keyboard/focus half — focus-independent `Ctrl+Tab` / `Ctrl+Shift+Tab` page switching with per-page Tab-traversal coverage — shipped in `0.2.64`; step 3 (wrap/elide long paths and status text without inflating the requested window width) shipped in `0.2.65`; step 2's meaningful-widget-label half shipped in `0.2.66` — the web URL entry (no label) and the night-window start time (no "from") were the only two bare inputs in the whole Settings window, a full-tree audit of all nine pages, eight layout panels, the profile strip, the footer, and the five web-source dialogs confirmed every other input is labeled, and a widget-tree regression now fails the suite if any input lacks a label in its own or parent container. Remaining: the 1024×768 seam smokes (step 4) and final screenshot inspection (step 5).
+
 ## End-of-increment update loop
 
 For every completed increment:
