@@ -3559,55 +3559,6 @@ def _web_source_rows(app):
     ]
 
 
-def _ci_geometry_diag(app):
-    """TEMPORARY (v0.2.66 CI repair): dump the width chain to the CI log. Remove after diagnosis."""
-    import tkinter.font  # noqa: F401  (makes tk.font available)
-
-    app.update_idletasks()
-    app.update()
-    try:
-        font_actual = tk.font.nametofont("TkDefaultFont").actual()
-    except Exception:
-        font_actual = "?"
-    print(f"CI_DIAG font={font_actual}", flush=True)
-    print(
-        f"CI_DIAG window={app.winfo_width()}x{app.winfo_height()} "
-        f"req={app.winfo_reqwidth()}x{app.winfo_reqheight()} "
-        f"screen={app.winfo_screenwidth()}x{app.winfo_screenheight()}",
-        flush=True,
-    )
-    for child in app.winfo_children():
-        print(f"CI_DIAG win_child {type(child).__name__} {str(child)} w={child.winfo_width()}", flush=True)
-    page_area = app.notebook.page_area
-    print(
-        f"CI_DIAG notebook={app.notebook.winfo_width()} page_area={page_area.winfo_width()} "
-        f"sources_tab={app.sources_tab.winfo_width()}",
-        flush=True,
-    )
-    labelframe = app.web_url_entry.master.master
-    row = app.web_url_entry.master
-    try:
-        pad = labelframe.cget("padding")
-    except Exception:
-        pad = "?"
-    print(f"CI_DIAG labelframe={labelframe.winfo_width()} padding={pad}", flush=True)
-    print(f"CI_DIAG row={row.winfo_width()}", flush=True)
-    for child in row.winfo_children():
-        try:
-            text = child.cget("text")
-        except Exception:
-            text = ""
-        try:
-            padx = child.pack_info().get("padx", "")
-        except Exception:
-            padx = "?"
-        print(
-            f"CI_DIAG row_child {child.winfo_class()} {text!r} "
-            f"req={child.winfo_reqwidth()} act={child.winfo_width()} padx={padx}",
-            flush=True,
-        )
-
-
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
 def test_settings_web_source_row_fits_fixed_geometry_in_both_themes(monkeypatch, tmp_path):
     monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
@@ -3636,7 +3587,6 @@ def test_settings_web_source_row_fits_fixed_geometry_in_both_themes(monkeypatch,
             app.geometry("944x668+40+33")
             app.update_idletasks()
             app.update()
-            _ci_geometry_diag(app)  # TEMPORARY (v0.2.66 CI repair); remove after diagnosis
             _assert_web_row_controls(app)
     finally:
         app.destroy()
