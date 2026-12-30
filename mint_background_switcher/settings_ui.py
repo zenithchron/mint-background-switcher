@@ -1229,7 +1229,7 @@ class SettingsApp(tk.Tk):
         self.shared_browse_drives_button.pack(side=tk.LEFT)
         self.shared_remove_button = ttk.Button(
             shared_buttons,
-            text="Remove Selected",
+            text="Remove",
             command=self._remove_selected_shared_source,
         )
         self.shared_remove_button.pack(side=tk.LEFT, padx=(8, 0))
@@ -1279,42 +1279,44 @@ class SettingsApp(tk.Tk):
         # buttons on the row; the entry is fill=X expand=True so it still
         # expands to fill the row on every real display. The "URL:" label
         # gives screen readers a name for the field (before 0.2.66 the
-        # entry had no label at all and was announced as a bare entry).
-        ttk.Label(web_entry_row, text="URL:").pack(side=tk.LEFT, padx=(0, 4))
+        # entry had no label at all and was announced as a bare entry);
+        # its cost is covered by the shorter "Remove" button text (the
+        # per-monitor row already used "Remove").
+        ttk.Label(web_entry_row, text="URL:").pack(side=tk.LEFT)
         self.web_url_entry = ttk.Entry(web_entry_row, width=1)
-        self.web_url_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+        self.web_url_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self.web_add_url_button = ttk.Button(
             web_entry_row, text="Add URL", command=lambda: self._add_web_source_from_entry(WEB_SOURCE_TYPE)
         )
-        self.web_add_url_button.pack(side=tk.LEFT, padx=(2, 0))
+        self.web_add_url_button.pack(side=tk.LEFT)
         self.web_add_feed_button = ttk.Button(
             web_entry_row, text="Add feed", command=lambda: self._add_web_source_from_entry(WEB_FEED_TYPE)
         )
-        self.web_add_feed_button.pack(side=tk.LEFT, padx=(2, 0))
+        self.web_add_feed_button.pack(side=tk.LEFT)
         self.web_add_wallhaven_button = ttk.Button(
             web_entry_row, text="Wallhaven", command=self._add_wallhaven_search
         )
-        self.web_add_wallhaven_button.pack(side=tk.LEFT, padx=(2, 0))
+        self.web_add_wallhaven_button.pack(side=tk.LEFT)
         self.web_remove_button = ttk.Button(
             web_entry_row,
-            text="Remove Selected",
+            text="Remove",
             command=self._remove_selected_web_source,
         )
-        self.web_remove_button.pack(side=tk.LEFT, padx=(2, 0))
+        self.web_remove_button.pack(side=tk.LEFT)
         self.web_refresh_button = ttk.Button(web_entry_row, text="Refresh Now", command=self._refresh_web_sources)
-        self.web_refresh_button.pack(side=tk.LEFT, padx=(2, 0))
+        self.web_refresh_button.pack(side=tk.LEFT)
         self.web_reveal_button = ttk.Button(
             web_entry_row,
             text="Reveal",
             command=self._reveal_selected_web_source,
         )
-        self.web_reveal_button.pack(side=tk.LEFT, padx=(2, 0))
+        self.web_reveal_button.pack(side=tk.LEFT)
         self.web_cached_pictures_button = ttk.Button(
             web_entry_row,
             text="Cached Pictures...",
             command=self._open_cached_pictures,
         )
-        self.web_cached_pictures_button.pack(side=tk.LEFT, padx=(2, 0))
+        self.web_cached_pictures_button.pack(side=tk.LEFT)
         web_key_row = ttk.Frame(web_frame)
         web_key_row.pack(fill=tk.X)
         # One row carries all four keyed providers' groups (label + key
@@ -3789,7 +3791,7 @@ class SettingsApp(tk.Tk):
             return
         location = self._selected_tree_location(self.shared_sources_tree)
         if location is None:
-            self._set_status("Select a source row first, then choose Remove Selected.")
+            self._set_status("Select a source row first, then choose Remove.")
             return
         if location not in self._shared_sources_display:
             self._refresh_shared_sources_view()
@@ -4529,7 +4531,7 @@ class SettingsApp(tk.Tk):
             return
         url = self._selected_tree_location(self.web_sources_tree)
         if url is None:
-            self._set_status("Select a web source row first, then choose Remove Selected.")
+            self._set_status("Select a web source row first, then choose Remove.")
             return
         matching = [entry for entry in self._web_sources_display if entry[1] == url]
         if not matching:
