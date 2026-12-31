@@ -758,6 +758,40 @@ def test_bad_profile_types_fall_back_safely():
     assert profile.monitor_folders == {}
 
 
+def test_interval_coerce_clamps_to_documented_bounds():
+    from mint_background_switcher.config import (
+        MAX_INTERVAL_MINUTES,
+        MIN_INTERVAL_MINUTES,
+        _coerce_interval,
+    )
+
+    assert _coerce_interval("15") == 15.0
+    assert _coerce_interval(MIN_INTERVAL_MINUTES) == MIN_INTERVAL_MINUTES
+    assert _coerce_interval(MAX_INTERVAL_MINUTES) == MAX_INTERVAL_MINUTES
+    # Out-of-range saved values clamp to the nearest bound instead of
+    # freezing (inf) or spinning (sub-0.1) the rotation.
+    assert _coerce_interval(0) == MIN_INTERVAL_MINUTES
+    assert _coerce_interval(0.05) == MIN_INTERVAL_MINUTES
+    assert _coerce_interval(999_999_999) == MAX_INTERVAL_MINUTES
+    # Non-finite and non-numeric saved values fall back to the default so a
+    # corrupted setting cannot look like a valid extreme schedule.
+    assert _coerce_interval(float("nan")) == 10.0
+    assert _coerce_interval(float("inf")) == 10.0
+    assert _coerce_interval("-inf") == 10.0
+    assert _coerce_interval(None) == 10.0
+    assert _coerce_interval("garbage") == 10.0
+
+
+def test_saved_out_of_range_interval_is_clamped_on_load():
+    from mint_background_switcher.config import MAX_INTERVAL_MINUTES
+
+    cfg = Config.from_dict({
+        "active_profile": "P",
+        "profiles": {"P": {"interval_minutes": 999_999_999}},
+    })
+    assert cfg.get_profile().interval_minutes == MAX_INTERVAL_MINUTES
+
+
 def test_parse_night_time_accepts_canonical_hh_mm_only():
     assert parse_night_time("22:00") == (22, 0)
     assert parse_night_time("06:05") == (6, 5)

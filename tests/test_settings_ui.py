@@ -3244,6 +3244,37 @@ def test_save_current_rejects_non_numeric_min_image_size(monkeypatch):
     assert "Minimum image size" in errors[0][1]
 
 
+@pytest.mark.parametrize("raw_interval", ["not-a-number", "", "nan", "inf", "-inf"])
+def test_save_current_rejects_non_numeric_interval_with_friendly_message(
+    monkeypatch, raw_interval
+):
+    errors = []
+    monkeypatch.setattr(settings_ui.messagebox, "showerror", lambda title, message: errors.append((title, message)))
+    monkeypatch.setattr(settings_ui.messagebox, "showinfo", lambda *_args: None)
+    monkeypatch.setattr(settings_ui, "save_config", lambda _cfg: (_ for _ in ()).throw(AssertionError("should not save")))
+
+    dummy = object.__new__(settings_ui.SettingsApp)
+    setattr(dummy, "profile_var", _Var("P"))
+    setattr(dummy, "interval_var", _Var(raw_interval))
+    setattr(dummy, "mode_var", _Var("shared"))
+    setattr(dummy, "recursive_var", _Var(True))
+    setattr(dummy, "hotkey_var", _Var("<Primary><Alt>b"))
+    setattr(dummy, "desktop_var", _Var("auto"))
+    setattr(dummy, "effect_var", _Var("none"))
+    setattr(dummy, "bar_color_var", _Var("black"))
+    setattr(dummy, "_shared_sources_display", ["/tmp/images"])
+    setattr(dummy, "monitor_folders_data", {})
+    setattr(dummy, "config_data", settings_ui.Config(active_profile="P", profiles={}))
+    setattr(dummy, "profile_combo", _Combo())
+
+    assert settings_ui.SettingsApp._save_current(dummy, show_success=False) is False
+    assert errors and errors[0][0] == "Save failed"
+    assert (
+        errors[0][1]
+        == "Interval must be a number of minutes between 0.1 and 525600."
+    )
+
+
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
 def test_settings_min_image_size_entry_is_visible_and_persists(monkeypatch, tmp_path):
     monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
@@ -7541,6 +7572,52 @@ def test_unsaved_indicator_treats_invalid_edit_as_dirty(monkeypatch, tmp_path):
         app.min_image_size_var.set("0")
         assert app.profile_is_dirty() is False
         assert app.unsaved_var.get() == ""
+    finally:
+        app.destroy()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_broad_interval_values_save_clamped_and_roundtrip(monkeypatch, tmp_path):
+    app = _two_profile_app(monkeypatch, tmp_path)
+    errors = []
+    monkeypatch.setattr(settings_ui.messagebox, "showerror", lambda title, message: errors.append((title, message)))
+    try:
+        name = app.profile_var.get()
+
+        # A yearly schedule — the top of the documented range — saves as-is.
+        app.interval_var.set("525600")
+        assert app._save_current(show_success=False) is True
+        assert load_config().profiles[name].interval_minutes == 525600.0
+        app._load_profile(name)
+        assert app.interval_var.get() == "525600.0"
+
+        # Out-of-range values clamp to the nearest bound at save time.
+        app.interval_var.set("0")
+        assert app._save_current(show_success=False) is True
+        assert load_config().profiles[name].interval_minutes == 0.1
+        app.interval_var.set("99999999")
+        assert app._save_current(show_success=False) is True
+        assert load_config().profiles[name].interval_minutes == 525600.0
+        app.interval_var.set("0.1")
+        assert app._save_current(show_success=False) is True
+        assert load_config().profiles[name].interval_minutes == 0.1
+
+        # Non-numeric input (including nan/inf, which used to save and freeze
+        # the loop) fails the save without touching the saved profile.
+        app.interval_var.set("not-a-number")
+        assert app._save_current(show_success=False) is False
+        assert load_config().profiles[name].interval_minutes == 0.1
+        assert app.interval_var.get() == "not-a-number"  # the field is untouched
+        assert errors and errors[0][0] == "Save failed"
+        assert "Interval must be a number of minutes between 0.1 and 525600." in errors[0][1]
+        app.interval_var.set("nan")
+        assert app._save_current(show_success=False) is False
+        assert load_config().profiles[name].interval_minutes == 0.1
+        errors.clear()
+        app.interval_var.set("inf")
+        assert app._save_current(show_success=False) is False
+        assert load_config().profiles[name].interval_minutes == 0.1
+        assert errors and "Interval must be a number of minutes" in errors[0][1]
     finally:
         app.destroy()
 

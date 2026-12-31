@@ -174,7 +174,10 @@ mint-background-switcher overlay-preview /path/to/picture.jpg
         "Intervals, startup behavior, fade, night window, and hotkeys.",
         """\
 Rotation & Shortcuts page (per profile):
-- Rotation interval: minutes between scheduled switches.
+- Rotation interval: minutes between scheduled switches
+  (0.1 to 525600, about 6 seconds to a year). Out-of-range values
+  clamp to the nearest bound at save time; non-numeric values are
+  rejected without saving.
 - Rotate at startup: apply a new wallpaper when the loop starts.
 - Startup delay (minutes): postpone the first scheduled switch after
   the background loop starts (0 switches on the normal schedule).

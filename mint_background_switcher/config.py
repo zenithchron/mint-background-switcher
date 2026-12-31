@@ -143,6 +143,11 @@ MAX_DISABLED_SOURCES = 200
 DEFAULT_COLLAGE_COUNT = 5
 COLLAGE_COUNT_MIN = 2
 COLLAGE_COUNT_MAX = 40
+# Rotation interval bounds (minutes): the floor keeps sub-six-second intervals
+# out (the historic 0.1 lower bound), and the cap of one year keeps a
+# malformed saved value from looking like an effectively-frozen rotation.
+MIN_INTERVAL_MINUTES = 0.1
+MAX_INTERVAL_MINUTES = 525600.0
 # Startup delay bounds (minutes): 0 keeps the historic immediate-first-switch
 # behavior. The cap keeps a malformed saved value from postponing rotation by
 # more than half a day.
@@ -212,9 +217,12 @@ def in_night_window(start: Any, end: Any, now: datetime) -> bool:
 
 def _coerce_interval(value: Any, default: float = 10.0) -> float:
     try:
-        return max(0.1, float(value))
-    except (TypeError, ValueError):
+        candidate = float(value)
+    except (TypeError, ValueError, OverflowError):
         return default
+    if not math.isfinite(candidate):
+        return default
+    return max(MIN_INTERVAL_MINUTES, min(MAX_INTERVAL_MINUTES, candidate))
 
 
 def _coerce_photo_count(value: Any, default: int = 4) -> int:

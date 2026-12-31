@@ -47,6 +47,8 @@ from .config import (
     MAX_DISABLED_SOURCES,
     MAX_IDLE_SECONDS,
     MAX_FADE_TRANSITION_SECONDS,
+    MAX_INTERVAL_MINUTES,
+    MIN_INTERVAL_MINUTES,
     MAX_POST_SWITCH_COMMAND_LENGTH,
     MAX_STARTUP_DELAY_MINUTES,
     MAX_SUPPRESS_PROCESS_LENGTH,
@@ -2992,6 +2994,21 @@ class SettingsApp(tk.Tk):
         return sorted(key for key in display if key in listed)[:MAX_DISABLED_SOURCES]
 
     def _profile_from_fields(self, name: str) -> Profile:
+        interval_var = vars(self).get("interval_var")
+        try:
+            candidate = float(interval_var.get() if interval_var is not None else "10")
+            # Non-finite values ("nan", "inf") are malformed for this field
+            # and must not save as a frozen rotation, matching the config
+            # loader's treatment of non-finite saved values. Out-of-range
+            # values clamp to the nearest bound instead of failing the save.
+            if not math.isfinite(candidate):
+                raise ValueError
+            interval_minutes = max(MIN_INTERVAL_MINUTES, min(MAX_INTERVAL_MINUTES, candidate))
+        except (ValueError, tk.TclError):
+            raise ValueError(
+                "Interval must be a number of minutes between "
+                f"{MIN_INTERVAL_MINUTES:g} and {MAX_INTERVAL_MINUTES:g}."
+            ) from None
         postcard_count_var = vars(self).get("postcard_count_var")
         postcard_size_var = vars(self).get("postcard_size_var")
         postcard_span_var = vars(self).get("postcard_span_var")
@@ -3367,7 +3384,7 @@ class SettingsApp(tk.Tk):
             ]
         return Profile(
             name=name,
-            interval_minutes=float(self.interval_var.get()),
+            interval_minutes=interval_minutes,
             mode=self.mode_var.get(),
             recursive=self.recursive_var.get(),
             min_image_size=min_image_size,

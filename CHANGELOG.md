@@ -4,6 +4,12 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.67] - 2026-12-31
+
+### Added
+
+- **Broader rotation intervals** (roadmap section 4 "broader intervals", completing the JBS rotation-parity item): the **Interval minutes** field on **Settings → Rotation & Shortcuts → Rotation** now officially supports 0.1 to 525600 minutes — about 6 seconds to a year — so long multi-day and yearly schedules rotate on the background loop exactly like the default 10-minute schedule (the loop already sliced long sleeps for the topology-change refresh, pause retries, and night-window handling, so no loop change was needed). The field is now validated at save time like the other Rotation numeric fields: out-of-range values clamp to the nearest bound (0 saves as 0.1, an enormous number as 525600), and non-numeric input — including `nan` and `inf`, which previously could be saved and would leave the loop effectively frozen — fails the save with a one-line "Interval must be a number of minutes between 0.1 and 525600." error without touching the saved profile. The config loader applies the same bounds to every saved value (hand-edited config files and imported exports included), and the rotation help topic and README document the range. Bumped the package version to `0.2.67`.
+
 ## [0.2.66] - 2026-12-30
 
 ### Fixed
