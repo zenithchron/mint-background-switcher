@@ -4,6 +4,12 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.68] - 2027-01-01
+
+### Added
+
+- **Settings window verified at representative resolutions and across a monitor seam** (roadmap 1.6, step 4 — the last automated half of the 1024×768 polish). This release ships the verification itself rather than a new user-facing control, so the "Settings path" is the Settings window you already open — nothing changed how it looks or behaves. The suite now opens the real Settings window on a dedicated Xvfb desktop at exactly 2560×1440, 1366×768, 1280×720, and 1024×768 and checks the placement contract against live Tk/X values: the window never leaves the screen, never exceeds the screen's usable area, opens at least the target size (clamped to the usable area), is centered horizontally and one third from the top, floors at the pinned minimum size (or the usable area on smaller screens), and the persistent chrome — profile strip, both tab rows, the status line, and the Save & Apply Now footer — stays mapped and fully inside the window even at the 620 px-tall 720p window where the page content is the part that clips. A dual-monitor seam smoke (two 1920×1080 monitors tiling a 3840×1080 virtual desktop, pointer simulated on the primary, exactly on the seam boundary, and inside the secondary) asserts the window opens entirely on the pointer's monitor and never crosses the seam. Bumped the package version to `0.2.68`.
+
 ## [0.2.67] - 2026-12-31
 
 ### Added
