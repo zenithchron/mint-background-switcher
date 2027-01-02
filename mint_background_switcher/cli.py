@@ -62,6 +62,7 @@ from .service import (
     add_wallhaven_search,
     add_web_source,
     black_screen,
+    clear_background,
     get_web_proxy,
     list_excluded_source_paths,
     list_web_sources,
@@ -170,6 +171,15 @@ def build_parser() -> argparse.ArgumentParser:
     black = sub.add_parser("black-screen", help="Set all monitors black and pause rotation")
     black.add_argument("--profile")
     black.add_argument("--dry-run", action="store_true")
+
+    clear_bg = sub.add_parser("clear-background", help="Paint a solid color on the desktop and resume rotation")
+    clear_bg.add_argument("--profile")
+    clear_bg.add_argument(
+        "--color",
+        default="black",
+        help="Solid color: a name (black, white, gray, red, ...) or a #RRGGBB value (default: black)",
+    )
+    clear_bg.add_argument("--dry-run", action="store_true")
 
     restore = sub.add_parser("restore-background", help="Restore the desktop background that was set before MBS applied its first wallpaper")
     restore.add_argument("--profile")
@@ -653,6 +663,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "black-screen":
         _print_result(black_screen(args.profile, dry_run=args.dry_run))
+        return 0
+    if args.command == "clear-background":
+        try:
+            _print_result(
+                clear_background(args.profile, color=args.color, dry_run=args.dry_run)
+            )
+        except (ValueError, CollectionUnavailableError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         return 0
     if args.command == "restore-background":
         try:

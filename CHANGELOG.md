@@ -4,6 +4,16 @@ All notable changes to Mint Background Switcher will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses semantic versioning for public releases.
 
+## [0.2.69] - 2027-01-02
+
+### Added
+
+- **Clear background** (JBS Clear Background parity; roadmap section 5 "Clear background", completing the last remaining item of that section — the emergency Black screen is the separate sticky pause). This paints a solid color across all monitors and then *keeps rotating normally*, unlike the black screen which pauses. Three ways to reach it:
+  - **Tray → Clear Background** (right after Black Screen): clears to black.
+  - **Settings → Current Pictures → Clear Background…**: press the **Pictures** button in the bottom toolbar, then **Clear Background…** in the Current Pictures window. A color picker opens — choose a color and it is applied, or cancel to leave the wallpaper as it is. The window shows a short success or error message, and the apply runs off the GUI thread so the window stays responsive.
+  - **CLI**: `mint-background-switcher clear-background [--color NAME_OR_#RRGGBB] [--profile NAME] [--dry-run]`. The color is a name (`black`, `white`, `gray`/`grey`, `red`, `green`, `blue`, `yellow`, `orange`, `purple`, `brown`, `pink`, `cyan`) or a `#RRGGBB` value (the leading `#` is optional, case-insensitive); the default is `black`. An unknown color is rejected with a one-line error (CLI exits 1) so a malformed saved or typed value can never paint a bogus wallpaper.
+  - Because the action is non-sticky, it clears a pause and the sticky black-screen state and lets the next scheduled switch (or **Next**) apply a new wallpaper as usual; the picture that was cleared is recorded in the per-profile previous-history so **Previous** restores it. Dry runs are side-effect free (no state, no live wallpaper file). A new **Clear background** help topic (the help window now has thirteen topics) and updated README/roadmap document the feature and its Settings path. Bumped the package version to `0.2.69`.
+
 ## [0.2.68] - 2027-01-01
 
 ### Added

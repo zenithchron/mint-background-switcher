@@ -44,7 +44,8 @@ From then on:
 - The background loop switches pictures on the interval set on the
   Rotation & Shortcuts page (10 minutes by default).
 - The tray icon offers Next, Previous, Redraw Current, Shuffle
-  Monitors, Pause/Resume, Black Screen, and Cached Pictures.
+  Monitors, Pause/Resume, Black Screen, Clear Background, and Cached
+  Pictures.
 - After pressing Register hotkeys on Rotation & Shortcuts, the default
   hotkeys are: Ctrl+Alt+N next, Ctrl+Alt+P pause/resume, Ctrl+Alt+B
   black screen, Ctrl+Alt+Left previous, Ctrl+Alt+R redraw current.
@@ -350,6 +351,34 @@ Getting your pictures back:
 - If the app itself wedges, click the Mint Background Switcher entry
   in the application menu: it safely restarts the background process
   and restores the tray icon.
+""",
+    ),
+    HelpTopic(
+        "clear-background",
+        "Clear background",
+        "Set a solid color behind the pictures without pausing rotation.",
+        """\
+Clear background paints a solid color across all monitors and then
+keeps rotating normally, unlike the black screen which pauses. Use it
+to blank the desktop to a chosen color (black by default) when you do
+not want to stop the rotation schedule.
+
+Ways to clear the background:
+- Tray icon: Clear Background (right after Black Screen). It clears to
+  black; pick another color from the Settings button below.
+- Settings: on any page press the Pictures button in the bottom bar,
+  then Clear Background... in the Current Pictures window. A color
+  picker opens; choose a color and it is applied, or cancel to leave
+  the wallpaper as it is. The window shows a short success or error
+  message.
+- Terminal: mint-background-switcher clear-background
+  [--color NAME_OR_#RRGGBB] [--profile NAME] [--dry-run]. The color is
+  a name (black, white, gray, red, green, blue, yellow, orange,
+  purple, brown, pink, cyan) or a #RRGGBB value; the default is black.
+
+Because it is not sticky, the next scheduled switch (or Next) applies a
+new wallpaper as usual. Press Previous to bring back the picture that
+was cleared.
 """,
     ),
     HelpTopic(

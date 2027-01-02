@@ -47,9 +47,11 @@ from .images import (
     compose_per_monitor,
     compose_polaroid,
     compose_postcard,
+    compose_solid_color,
     compose_span,
     image_orientation,
     is_usable_image,
+    parse_solid_color,
     scan_images,
 )
 from .library_index import IndexSnapshot, LibraryIndex, LibrarySelection, orientation_matches, root_availability_state
@@ -2385,6 +2387,91 @@ def black_screen(
         monitors,
         applied=True,
         action="black-screen",
+        lockscreen_note=_mirror_lockscreen(profile, wallpaper, dry_run=False),
+    )
+
+
+def clear_background(
+    profile_name: str | None = None,
+    *,
+    color: str = "black",
+    dry_run: bool = False,
+    cancelled: Callable[[], bool] | None = None,
+) -> SwitchResult:
+    """Paint a solid color on the desktop and resume normal rotation.
+
+    This is the non-sticky "clear background" (JBS Clear Background parity):
+    unlike the black-screen action it does not pause rotation or set a sticky
+    black-screen state. The desktop is painted with ``color`` right now, the
+    wallpaper being replaced is recorded in previous-history so "previous"
+    restores it, and the next scheduled or manual switch applies a new
+    wallpaper as usual.
+    """
+    rgb = parse_solid_color(color)
+    _cancel_if_requested(cancelled)
+    cfg = load_config()
+    profile = cfg.get_profile(profile_name)
+    working_directory = ensure_configured_working_directory(cfg)
+    setter = DesktopSetter(dry_run=dry_run)
+    wallpaper_path = generated_wallpaper_path(
+        profile.name,
+        suffix="dry-run-clear" if dry_run else "clear",
+        base_dir=working_directory,
+    )
+
+    if dry_run:
+        _cancel_if_requested(cancelled)
+        monitors = detect_monitors()
+        _cancel_if_requested(cancelled)
+        wallpaper = compose_solid_color(monitors, wallpaper_path, rgb)
+        _cancel_if_requested(cancelled)
+        setter.apply(wallpaper, profile.desktop)
+        return SwitchResult(
+            profile.name,
+            wallpaper,
+            [],
+            monitors,
+            applied=False,
+            action="clear-background",
+        )
+
+    pre_mbs_snapshot = _maybe_read_pre_mbs_background()
+    _cancel_if_requested(cancelled)
+    with state_transaction() as state:
+        _record_pre_mbs_background(state, pre_mbs_snapshot)
+        _cancel_if_requested(cancelled)
+        monitors = detect_monitors()
+        _cancel_if_requested(cancelled)
+        wallpaper = compose_solid_color(monitors, wallpaper_path, rgb)
+        _cancel_if_requested(cancelled)
+        setter.apply(wallpaper, profile.desktop)
+        # The wallpaper being cleared is restorable via "previous"; record it
+        # before the solid composite replaces it in the runtime state.
+        _push_previous_history(
+            state,
+            working_directory,
+            profile.name,
+            state.last_wallpaper,
+            state.last_images,
+        )
+        state.active_profile = profile.name
+        # Non-sticky on purpose: rotation is not paused and no sticky
+        # black-screen state is set, so the next scheduled switch resumes
+        # normally without a manual "restore".
+        state.black_screen = False
+        state.black_reason = ""
+        state.paused = False
+        state.last_wallpaper = str(wallpaper)
+        state.last_images = []
+        state.last_topology = topology_fingerprint(monitors)
+
+    return SwitchResult(
+        profile.name,
+        wallpaper,
+        [],
+        monitors,
+        applied=True,
+        action="clear-background",
         lockscreen_note=_mirror_lockscreen(profile, wallpaper, dry_run=False),
     )
 

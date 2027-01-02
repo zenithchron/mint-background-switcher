@@ -23,11 +23,12 @@ EXPECTED_TOPIC_KEYS = (
     "storage",
     "updates-about",
     "black-screen",
+    "clear-background",
     "troubleshooting",
 )
 
 
-def test_topics_are_the_twelve_expected_in_order():
+def test_topics_are_the_thirteen_expected_in_order():
     topics = list_topics()
     assert [topic.key for topic in topics] == list(EXPECTED_TOPIC_KEYS)
 

@@ -1702,6 +1702,111 @@ def test_settings_view_current_pictures_is_visible_refreshes_and_opens_selected_
 
 
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_settings_current_pictures_clear_background_applies_chosen_color(monkeypatch, tmp_path):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    first = tmp_path / "first.png"
+    first.write_bytes(b"first")
+    monkeypatch.setattr(settings_ui, "current_source_images", lambda: [first])
+    clear_calls = []
+    success_messages = []
+    error_messages = []
+
+    def fake_clear_background(profile, *, color="black", dry_run=False):
+        clear_calls.append((profile, color, dry_run, threading.get_ident()))
+        return None
+    monkeypatch.setattr(
+        settings_ui.colorchooser, "askcolor", lambda **_k: ((18, 52, 86), "#123456")
+    )
+    monkeypatch.setattr(settings_ui, "clear_background", fake_clear_background)
+    monkeypatch.setattr(
+        settings_ui.messagebox,
+        "showinfo",
+        lambda title, message, **_k: success_messages.append((title, message)),
+    )
+    monkeypatch.setattr(
+        settings_ui.messagebox,
+        "showerror",
+        lambda title, message, **_k: error_messages.append((title, message)),
+    )
+    app = settings_ui.SettingsApp()
+    main_thread = threading.get_ident()
+    try:
+        app.update_idletasks()
+        app.update()
+        app.current_pictures_button.invoke()
+        app.update_idletasks()
+        app.update()
+        assert app.clear_background_button.winfo_ismapped()
+        assert app.clear_background_button.winfo_width() > 1
+
+        app.clear_background_button.invoke()
+        _pump_until(
+            app,
+            lambda: len(clear_calls) == 1
+            and "Background set to solid #123456" in app.current_picture_status_var.get(),
+        )
+        profile, color, dry_run, worker_thread = clear_calls[0]
+        assert profile and color == "#123456" and dry_run is False
+        # The apply ran off the Tk main thread so the UI stays responsive.
+        assert worker_thread != main_thread
+        # Success feedback surfaced, not an error.
+        assert any("cleared" in title.lower() for title, _ in success_messages)
+        assert not error_messages
+    finally:
+        app.destroy()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
+def test_settings_current_pictures_clear_background_cancel_and_error(monkeypatch, tmp_path):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings_ui, "detect_monitors", lambda: [])
+    first = tmp_path / "first.png"
+    first.write_bytes(b"first")
+    monkeypatch.setattr(settings_ui, "current_source_images", lambda: [first])
+    clear_calls = []
+    error_messages = []
+
+    def fake_clear_background(profile, *, color="black", dry_run=False):
+        raise RuntimeError("desktop rejected the color")
+
+    # First cancel the picker (no color chosen) -> no clear attempted.
+    monkeypatch.setattr(settings_ui.colorchooser, "askcolor", lambda **_k: (None, None))
+    monkeypatch.setattr(settings_ui, "clear_background", fake_clear_background)
+    monkeypatch.setattr(
+        settings_ui.messagebox, "showinfo", lambda *a, **k: None
+    )
+    monkeypatch.setattr(
+        settings_ui.messagebox,
+        "showerror",
+        lambda title, message, **_k: error_messages.append((title, message)),
+    )
+    app = settings_ui.SettingsApp()
+    try:
+        app.update_idletasks()
+        app.update()
+        app.current_pictures_button.invoke()
+        app.update_idletasks()
+        app.update()
+
+        # Cancel: the color dialog returns no color, so nothing is applied.
+        app.clear_background_button.invoke()
+        app.update()
+        app.update()
+        assert clear_calls == []
+
+        # Now a color is chosen but the apply fails -> error feedback.
+        monkeypatch.setattr(settings_ui.colorchooser, "askcolor", lambda **_k: ((0, 0, 0), "#000000"))
+        app.clear_background_button.invoke()
+        _pump_until(app, lambda: len(error_messages) == 1)
+        assert error_messages[-1] == ("Clear background failed", "desktop rejected the color")
+    finally:
+        app.destroy()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display or Xvfb")
 def test_settings_effect_menu_exposes_vignette_and_is_visible(monkeypatch, tmp_path):
     monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("MBS_CACHE_DIR", str(tmp_path / "cache"))

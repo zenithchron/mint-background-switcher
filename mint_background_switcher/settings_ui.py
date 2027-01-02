@@ -16,7 +16,7 @@ import subprocess
 import threading
 import tkinter as tk
 import tkinter.font
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
 from typing import Any, Callable
 
 from . import APP_NAME, __version__, config_io, public_collections, updater
@@ -78,6 +78,7 @@ from .service import (
     RestorableBackgroundMismatchError,
     SwitchCancelled,
     black_screen,
+    clear_background,
     clear_excluded_images,
     current_source_images,
     exclude_current_images,
@@ -5768,6 +5769,77 @@ class SettingsApp(tk.Tk):
         never_button.configure(command=exclude_selected)
         ttk.Button(buttons, text="Refresh", command=refresh_sources).pack(side=tk.LEFT, padx=(6, 0))
 
+        clear_in_progress = [False]
+
+        def clear_background_clicked() -> None:
+            if opening[0] or clear_in_progress[0]:
+                return
+            chosen = colorchooser.askcolor(
+                title="Choose the clear background color",
+                parent=window,
+            )[1]
+            if not chosen:
+                return
+            clear_result_queue: queue.Queue[tuple[str | None, Exception | None]] = queue.Queue()
+            profile_name = self.profile_var.get()
+            clear_in_progress[0] = True
+            set_open_controls_enabled(False)
+            status_var.set(f"Setting the background to solid {chosen}...")
+
+            def run_clear() -> None:
+                try:
+                    clear_background(profile_name, color=chosen)
+                except Exception as exc:
+                    clear_result_queue.put((None, exc))
+                else:
+                    clear_result_queue.put((chosen, None))
+
+            def poll_clear() -> None:
+                try:
+                    color, error = clear_result_queue.get_nowait()
+                except queue.Empty:
+                    try:
+                        window.after(50, poll_clear)
+                    except tk.TclError:
+                        pass
+                    return
+                clear_in_progress[0] = False
+                try:
+                    if images:
+                        set_open_controls_enabled(True)
+                    if error is not None:
+                        status_var.set("The background could not be cleared.")
+                        messagebox.showerror("Clear background failed", str(error), parent=window)
+                    else:
+                        status_var.set(
+                            f"Background set to solid {color}. Rotation continues normally."
+                        )
+                        messagebox.showinfo(
+                            "Background cleared",
+                            f"The desktop was set to a solid {color} background. Rotation "
+                            "continues normally; use Previous to restore the last picture.",
+                            parent=window,
+                        )
+                except tk.TclError:
+                    pass
+
+            clear_worker = threading.Thread(
+                target=run_clear, name="mbs-clear-background", daemon=False
+            )
+            try:
+                clear_worker.start()
+            except Exception as exc:
+                clear_in_progress[0] = False
+                set_open_controls_enabled(True)
+                status_var.set("The background could not be cleared.")
+                messagebox.showerror("Clear background failed", str(exc), parent=window)
+                return
+            window.after(50, poll_clear)
+
+        clear_button = ttk.Button(buttons, text="Clear Background…")
+        clear_button.pack(side=tk.LEFT, padx=(6, 0))
+        clear_button.configure(command=clear_background_clicked)
+
         def close_window() -> None:
             self._current_pictures_window = None
             self._refresh_current_pictures = None
@@ -5783,6 +5855,7 @@ class SettingsApp(tk.Tk):
         self.open_picture_button = open_button
         self.open_picture_folder_button = open_folder_button
         self.never_show_again_button = never_button
+        self.clear_background_button = clear_button
         self.current_picture_status_var = status_var
         self._refresh_current_pictures = refresh_sources
 

@@ -26,6 +26,56 @@ from .paths import xdg_cache_dir
 
 SUPPORTED_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff")
 SUPPORTED_TYPE_NAMES = tuple(ext[1:].lower() for ext in SUPPORTED_EXTENSIONS)
+# Named solid colors for the "clear background" action (JBS Clear Background
+# parity). Keys are lowercase; the parser also accepts ``#RRGGBB`` hex.
+SOLID_COLOR_NAMES = {
+    "black": (0, 0, 0),
+    "white": (255, 255, 255),
+    "gray": (128, 128, 128),
+    "grey": (128, 128, 128),
+    "red": (178, 34, 34),
+    "green": (34, 139, 34),
+    "blue": (34, 51, 178),
+    "yellow": (212, 180, 40),
+    "orange": (224, 122, 32),
+    "purple": (112, 48, 160),
+    "brown": (121, 85, 50),
+    "pink": (230, 118, 170),
+    "cyan": (40, 178, 178),
+}
+
+
+def parse_solid_color(value: object) -> tuple[int, int, int]:
+    """Parse a solid background color into an ``(r, g, b)`` triple.
+
+    Accepts a named color (see ``SOLID_COLOR_NAMES``), a ``#RRGGBB`` hex value
+    (the leading ``#`` is optional), or an already-parsed ``(r, g, b)``
+    tuple/list. Raises ``ValueError`` for anything else so a malformed saved
+    or typed color can never paint a bogus wallpaper.
+    """
+    if isinstance(value, (tuple, list)) and len(value) == 3:
+        try:
+            triple = (int(value[0]), int(value[1]), int(value[2]))
+        except (TypeError, ValueError):
+            raise ValueError(f"color channels must be numbers, got {value!r}") from None
+        if all(0 <= channel <= 255 for channel in triple):
+            return triple
+        raise ValueError(f"color channels must be 0-255, got {value!r}")
+    if not isinstance(value, str):
+        raise ValueError(f"color must be a name or #RRGGBB value, got {value!r}")
+    text = value.strip().lower()
+    if not text:
+        raise ValueError("color is empty")
+    if text in SOLID_COLOR_NAMES:
+        return SOLID_COLOR_NAMES[text]
+    hex_digits = text[1:] if text.startswith("#") else text
+    if len(hex_digits) == 6 and all(ch in "0123456789abcdef" for ch in hex_digits):
+        return (
+            int(hex_digits[0:2], 16),
+            int(hex_digits[2:4], 16),
+            int(hex_digits[4:6], 16),
+        )
+    raise ValueError(f"unknown color {value!r} (use a name like 'black' or a #RRGGBB value)")
 # Number of intermediate blended frames in one wallpaper crossfade. The final
 # apply of the real new wallpaper file is not counted as a frame.
 FADE_INTERMEDIATE_FRAMES = 12
@@ -1921,6 +1971,12 @@ def compose_span(
 def compose_black(monitors: list[Monitor], output_path: str | Path) -> Path:
     width, height, _, _ = virtual_canvas(monitors)
     return _save_png_atomic(Image.new("RGB", (width, height), (0, 0, 0)), output_path)
+
+
+def compose_solid_color(monitors: list[Monitor], output_path: str | Path, rgb: tuple[int, int, int]) -> Path:
+    """Render the desktop-sized solid canvas used by the clear-background action."""
+    width, height, _, _ = virtual_canvas(monitors)
+    return _save_png_atomic(Image.new("RGB", (width, height), rgb), output_path)
 
 
 def ensure_cache_dir() -> Path:

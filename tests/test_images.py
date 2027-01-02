@@ -26,6 +26,7 @@ from mint_background_switcher.images import (
     POSTCARD_BACKGROUND_COLORS,
     POSTCARD_BACKGROUND_COLOR,
     POSTCARD_CORKBOARD_COLOR,
+    SOLID_COLOR_NAMES,
     _collage_cells,
     _collage_tile,
     _corkboard_texture,
@@ -43,9 +44,11 @@ from mint_background_switcher.images import (
     compose_per_monitor,
     compose_polaroid,
     compose_postcard,
+    compose_solid_color,
     compose_span,
     normalize_excluded_path,
     normalized_excluded_paths,
+    parse_solid_color,
     path_is_excluded,
     fit_image,
     fit_with_black_bars,
@@ -2195,6 +2198,36 @@ def test_compose_per_monitor_and_black(tmp_path: Path):
     black_img = Image.open(black)
     assert black_img.size == (300, 200)
     assert black_img.getpixel((299, 199)) == (0, 0, 0)
+
+
+def test_parse_solid_color_accepts_names_hex_and_rejects_garbage():
+    # Named colors map to their registered RGB triples.
+    assert parse_solid_color("black") == (0, 0, 0)
+    assert parse_solid_color("white") == (255, 255, 255)
+    for name, rgb in SOLID_COLOR_NAMES.items():
+        assert parse_solid_color(name) == rgb
+    # Hex values, with or without the leading '#', case-insensitive.
+    assert parse_solid_color("#ff0000") == (255, 0, 0)
+    assert parse_solid_color("ff0000") == (255, 0, 0)
+    assert parse_solid_color("  #0A1b2C ") == (10, 27, 44)
+    # Already-parsed triples pass through when in range.
+    assert parse_solid_color((255, 128, 0)) == (255, 128, 0)
+    assert parse_solid_color([1, 2, 3]) == (1, 2, 3)
+    # Anything else is rejected so a bad saved/typed color cannot paint.
+    for bad in ("", "   ", "purplex", "#12345", "#1234567", "255,0,0", "red red", None, 42, (256, 0, 0), (-1, 0, 0), ("a", 0, 0)):
+        with pytest.raises(ValueError):
+            parse_solid_color(bad)
+
+
+def test_compose_solid_color_renders_requested_rgb(tmp_path: Path):
+    monitors = [Monitor("A", 200, 200, 0, 0), Monitor("B", 100, 200, 200, 0)]
+    out = compose_solid_color(monitors, tmp_path / "clear.png", (10, 200, 30))
+    img = Image.open(out)
+    assert img.size == (300, 200)
+    # Every corner and the middle carry the requested solid color.
+    assert img.getpixel((0, 0)) == (10, 200, 30)
+    assert img.getpixel((149, 100)) == (10, 200, 30)
+    assert img.getpixel((299, 199)) == (10, 200, 30)
 
 
 def _caption_band_colors(image: Image.Image, bottom: int, height: int) -> set:

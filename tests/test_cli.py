@@ -70,6 +70,55 @@ def test_save_current_command_passes_destination_and_force(monkeypatch, capsys, 
     assert capsys.readouterr().out.strip() == str(destination)
 
 
+def test_clear_background_command_passes_profile_color_and_dry_run(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+    calls = []
+
+    class _Result:
+        profile = "P"
+        wallpaper = tmp_path / "P-clear.png"
+        images = []
+        monitors = []
+        applied = False
+        action = "clear-background"
+        lockscreen_note = ""
+        overlay_note = ""
+        post_switch_note = ""
+        shuffle_note = ""
+        source_note = ""
+        restore_note = ""
+        web_sources = []
+
+    def fake_clear_background(profile, *, color="black", dry_run=False):
+        calls.append((profile, color, dry_run))
+        return _Result()
+
+    monkeypatch.setattr(cli, "clear_background", fake_clear_background)
+
+    assert cli.main(["clear-background", "--profile", "P", "--color", "#123456", "--dry-run"]) == 0
+    assert calls == [("P", "#123456", True)]
+    out = capsys.readouterr().out
+    assert "action=clear-background" in out
+    assert "applied=False" in out
+
+    # The color default is "black" when --color is omitted.
+    assert cli.main(["clear-background"]) == 0
+    assert calls[-1] == (None, "black", False)
+
+
+def test_clear_background_command_reports_unknown_color(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("MBS_CONFIG_DIR", str(tmp_path / "config"))
+
+    def fake_clear_background(profile, *, color="black", dry_run=False):
+        raise ValueError("unknown color 'nope' (use a name like 'black' or a #RRGGBB value)")
+
+    monkeypatch.setattr(cli, "clear_background", fake_clear_background)
+
+    assert cli.main(["clear-background", "--color", "nope"]) == 1
+    err = capsys.readouterr().err
+    assert "unknown color" in err
+
+
 def test_pause_toggle_command_flips_paused_flag(monkeypatch, tmp_path):
     from mint_background_switcher.state import load_state
 

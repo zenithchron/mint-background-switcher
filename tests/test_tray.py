@@ -155,6 +155,31 @@ def test_open_settings_launches_independent_process(monkeypatch):
     ]
 
 
+def test_tray_clear_background_cancels_rotation_and_submits_action(monkeypatch):
+    submitted = []
+    cancelled = []
+    clear_calls = []
+
+    class FakeRunner:
+        def cancel(self):
+            cancelled.append(True)
+
+        def submit(self, action):
+            submitted.append(action)
+
+    monkeypatch.setattr(tray_module, "clear_background", lambda: clear_calls.append("cleared"))
+    app = TrayApp.__new__(TrayApp)
+    app.rotation_runner = FakeRunner()  # type: ignore[assignment]
+
+    app._clear_background()
+
+    # Cancels any in-flight rotation, then queues the clear as a single action.
+    assert cancelled == [True]
+    assert len(submitted) == 1
+    submitted[0]()
+    assert clear_calls == ["cleared"]
+
+
 def test_open_cached_pictures_launches_independent_process(monkeypatch):
     calls = []
 

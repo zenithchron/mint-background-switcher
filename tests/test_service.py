@@ -28,11 +28,13 @@ from mint_background_switcher.service import (
     add_excluded_images,
     add_excluded_source_paths,
     black_screen,
+    clear_background,
     clear_excluded_images,
     current_source_images,
     exclude_current_images,
     get_excluded_images,
     list_excluded_source_paths,
+    previous_wallpaper,
     remove_excluded_images,
     remove_excluded_source_paths,
     night_schedule_action,
@@ -224,6 +226,124 @@ def test_solid_black_applies_before_generating_fallback(monkeypatch, tmp_path: P
     ]
     assert result.wallpaper.name == "P-black.png"
     assert load_state().black_screen is True
+
+
+def test_clear_background_dry_run_does_not_persist_state(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    original = RuntimeState(
+        paused=True,
+        black_screen=True,
+        active_profile="P",
+        last_wallpaper="old.png",
+        last_images=["old-image.png"],
+    )
+    save_state(original)
+    before = load_state().to_dict()
+
+    result = clear_background("P", color="white", dry_run=True)
+
+    assert result.applied is False
+    assert result.action == "clear-background"
+    assert result.wallpaper is not None
+    assert result.wallpaper.name == "P-dry-run-clear.png"
+    assert result.wallpaper.exists()
+    # A live clear wallpaper must not be created by the dry run.
+    assert not (tmp_path / "cache" / "P-clear.png").exists()
+    # A dry run must not touch runtime state at all.
+    assert load_state().to_dict() == before
+
+
+def test_clear_background_resumes_rotation_and_records_previous(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    calls: list[tuple] = []
+
+    class _SolidSetter:
+        def __init__(self, dry_run: bool = False):
+            self.dry_run = dry_run
+
+        def apply(self, image_path, desktop="auto"):
+            calls.append(("apply", Path(image_path).name, desktop))
+            return ["solid"]
+
+        def supports_solid_black(self, desktop="auto"):
+            return True
+
+        def apply_black(self, image_path=None, desktop="auto"):
+            raise AssertionError("clear background must not use the black-screen path")
+
+    def fake_detect_monitors():
+        calls.append(("detect_monitors",))
+        return [service.Monitor("A", 100, 80, 0, 0)]
+
+    def fake_compose_solid_color(monitors, output_path, rgb):
+        calls.append(("compose_solid_color", len(monitors), Path(output_path).name, tuple(rgb)))
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(output_path).write_bytes(b"solid")
+        return Path(output_path)
+
+    # Start from a paused/black state whose current wallpaper has a real file
+    # and recorded source images, so it is restorable via "previous".
+    old_wallpaper = tmp_path / "cache" / "P-active-0.png"
+    old_wallpaper.parent.mkdir(parents=True, exist_ok=True)
+    old_wallpaper.write_bytes(b"old")
+    old_image = tmp_path / "images" / "img0.png"
+    save_state(
+        RuntimeState(
+            paused=True,
+            black_screen=True,
+            active_profile="P",
+            last_wallpaper=str(old_wallpaper),
+            last_images=[str(old_image)],
+        )
+    )
+
+    monkeypatch.setattr(service, "DesktopSetter", _SolidSetter)
+    monkeypatch.setattr(service, "detect_monitors", fake_detect_monitors)
+    monkeypatch.setattr(service, "compose_solid_color", fake_compose_solid_color)
+
+    result = clear_background("P", color="#ff0000", dry_run=False)
+
+    assert result.applied is True
+    assert result.action == "clear-background"
+    assert result.wallpaper is not None
+    assert result.wallpaper.name == "P-clear.png"
+    # The requested color is parsed to an RGB triple and composed.
+    assert ("compose_solid_color", 1, "P-clear.png", (255, 0, 0)) in calls
+    # The solid file is what gets applied to the desktop.
+    assert any(c[0] == "apply" and c[1] == "P-clear.png" for c in calls)
+
+    state = load_state()
+    # Non-sticky: rotation resumes, no sticky black/pause is left behind.
+    assert state.black_screen is False
+    assert state.black_reason == ""
+    assert state.paused is False
+    # The solid composite is now the current wallpaper with no source images.
+    assert state.last_wallpaper is not None
+    assert state.last_wallpaper.endswith("P-clear.png")
+    assert state.last_images == []
+    # The wallpaper that was cleared is restorable via "previous".
+    restored = previous_wallpaper("P", dry_run=True)
+    assert restored.action == "previous"
+    assert restored.wallpaper is not None
+    assert restored.wallpaper.name == "P-prev-0.png"
+
+
+def test_clear_background_rejects_unknown_color(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    with pytest.raises(ValueError, match="unknown color"):
+        clear_background("P", color="definitely-not-a-color", dry_run=True)
+
+
+def test_clear_background_honors_cancellation_before_side_effects(monkeypatch, tmp_path: Path):
+    _setup_profile(monkeypatch, tmp_path)
+    original = RuntimeState(paused=False, black_screen=False, last_wallpaper="sentinel.png")
+    save_state(original)
+
+    with pytest.raises(service.SwitchCancelled, match="cancelled"):
+        clear_background("P", color="black", cancelled=lambda: True)
+
+    assert load_state().to_dict() == original.to_dict()
+    assert not (tmp_path / "cache" / "P-clear.png").exists()
 
 
 def test_live_next_uses_alternating_prebuilt_files(monkeypatch, tmp_path: Path):
